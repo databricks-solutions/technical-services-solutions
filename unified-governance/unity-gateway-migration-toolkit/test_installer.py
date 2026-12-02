@@ -2770,3 +2770,11 @@ def test_the_warehouse_isnt_started_before_a_later_fix_either(monkeypatch):
     res = run_notebook(monkeypatch, ws, install_widgets())
     assert res.raised and "downgrade" in res.status
     assert ws.warehouses[WH_ID]["state"] == "STOPPED"
+
+
+def test_the_operators_fix_in_a_job_names_the_job_parameter(monkeypatch):
+    """Live on the Azure bench: a 0.10 upgrade run as a job was told to edit install(...)."""
+    ws = FakeWS()
+    seed_install(ws, operators=None)
+    res = run_notebook(monkeypatch, ws, {"__mode__": "install", "__legacy_job__": True, "02_warehouse": WH_LABEL})
+    assert res.raised and f"Set job parameter 05_operators to {ME}" in res.status

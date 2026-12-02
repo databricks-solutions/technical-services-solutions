@@ -1573,9 +1573,11 @@ def preflight() -> tuple[list[str], list[str], str]:
     passed("Databricks Apps", "you can create apps")
     if OPERATORS_UNKNOWN:  # once, for installs before 0.11.0: never shrink or grow who can start jobs silently
         found.append("the operators of this install (who can start jobs in the app) can't be read back: Databricks "
-                     "doesn't return an app's settings, and installs before 0.11.0 didn't record them. Add "
-                     f"operators=[\"{me}\"] to install(...) (and anyone else who should start jobs), then Run all "
-                     "again. From then on, updates keep them")
+                     "doesn't return an app's settings, and installs before 0.11.0 didn't record them. "
+                     + (f"Set job parameter 05_operators to {me} (comma-separated, with anyone else who should start "
+                        f"jobs), or add operators=[\"{me}\"] to install(...), then run the job again." if _in_job() else
+                        f"Add operators=[\"{me}\"] to install(...) (and anyone else who should start jobs), then Run "
+                        "all again.") + " From then on, updates keep them")
     unnamed = [j["name"] for j in INSTALLS if not j["app"]]
     if unnamed:
         notes.append(f"{len(unnamed)} toolkit job(s) deployed by the bundle have no app name and aren't managed by this "

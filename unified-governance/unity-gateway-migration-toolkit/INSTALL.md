@@ -34,7 +34,7 @@ The usual settings need no edit:
 | `install(...)` argument | Default |
 |---|---|
 | `catalog` | `None`: the workspace's default catalog, or the current install's catalog. The toolkit creates its two schemas there |
-| `warehouse` | `None`: the current install's warehouse, else an unambiguous running warehouse by name or ID |
+| `warehouse` | `None`: the current install's warehouse, else the only running warehouse, else the only warehouse (started after confirmation). Or a name or ID |
 | `target_schema` | `None`: `<catalog>.ug_migrated`, created after confirmation. Or use `catalog.schema` of an existing schema |
 | `preview` | `True` interactively: show checks and the plan without writes. Set `False` to install |
 
@@ -73,7 +73,7 @@ When installation finishes, open the app, wait a few minutes for the first snaps
 | `central_workspaces`, `central_secret` | One install that also manages other workspaces. See [Central mode](#central-mode) |
 | `adopt_app`, `allow_downgrade`, `second_install` | Special cases. The checklist tells you when you need one |
 
-Notebook jobs execute with `preview=False` and keep the old parameter names (`01_catalog`, `06_run_as`, ...), so existing automation doesn't stop at preview. New job parameters are used only when the corresponding `install(...)` argument is `None`.
+Notebook jobs execute with `preview=False`, so existing automation doesn't stop at preview. Job parameters are used only when the corresponding `install(...)` argument is `None`. The parameter names of earlier versions (`results_catalog`, `run_as`, `action`, ...) keep working next to the new numbered ones (`01_catalog`, `06_run_as`, ...); see the table in [USER_GUIDE.md](USER_GUIDE.md#installer-settings). Point the job at the new notebook file, and a job that uninstalls at the UNINSTALL notebook.
 
 ## Central mode
 

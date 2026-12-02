@@ -177,11 +177,11 @@ Import the newer installer and use the same `install(...)` call. Preview the upd
 
 The install is simpler. The results tables, jobs and app don't change shape; run the new installer to update.
 
-- **Python settings.** `install(...)` replaces the install widget panel. `help(install)` documents advanced keyword arguments. Existing notebook-job parameters remain supported, and jobs execute with `preview=False` so automation doesn't stop at preview.
+- **Python settings.** `install(...)` replaces the install widget panel. `help(install)` documents advanced keyword arguments. Notebook jobs keep the parameter names of 0.10 (`results_catalog`, `run_as`, ...) and also take the new numbered names (see [Installer settings](#installer-settings)), and jobs execute with `preview=False` so automation doesn't stop at preview.
 - **The first interactive Run all previews.** It shows the checklist and plan under **Checklist and plan** (the next cell says `Notebook exited`), without starting a warehouse, creating a schema, deploying files, granting access, or starting the snapshot. Set `preview=False` after review.
 - **Central mode setup.** `run_as` also takes the service principal's name. The checklist checks `central_secret` (scope, key, and the service principal's READ), says it must be a Databricks OAuth secret, and reminds you of the cross-workspace network policies. A scan or change that Databricks refuses for cross-workspace network policy, or for a secret that isn't a Databricks OAuth secret, now says so and how to fix it.
 - **Uninstall is its own notebook,** `UNINSTALL_unity_gateway_migration_toolkit_0_11_0.py`, with `preview` as its default. The install notebook has no uninstall options any more.
-- **The schema for new model services is created for you,** as `<catalog>.ug_migrated` in the catalog you pick, unless you set `target_schema` to another one. The scan form and Apply prefill it from the install. **Existing installs keep their target** (until now always `ai_gateway.migrated`): an update never moves it. If that schema no longer exists, the update creates it again in the same place (unless `create_target=False`); set `target_schema` to use another one.
+- **The schema for new model services is created for you,** as `<catalog>.ug_migrated` in the catalog you pick, unless you set `target_schema` to another one. The scan form and Apply prefill it from the install. **Existing installs keep their target** (until now always `ai_gateway.migrated`), with one exception: if the `ai_gateway` catalog doesn't exist, no service can be in it, so the update uses `<catalog>.ug_migrated` instead and says so. That's the case for most installs. Otherwise an update never moves the target: if the schema no longer exists, it creates it again in the same place (unless `create_target=False`). Set `target_schema` to use another one.
 - **Updates keep every setting.** `None` now keeps the warehouse, operators, run-as service principal, secret mapping, deadline and central mode the install already uses. Before, blank widgets reset them (for example, the jobs went back to running as you). **Operators, once:** 0.10 didn't record them and Databricks doesn't return them, so the first update to 0.11.0 stops with a FIX that asks for `operators`. Later updates keep them.
 - **One checklist** before anything changes, then the list of what the install creates or updates.
 - **Read access to the results for everyone who uses the app.** Whoever the jobs run as owns the results tables they create, and owning the catalog or schema doesn't give read access to tables someone else owns, so the app (which reads as the signed-in user) could fail with "does not have SELECT on Table ...". The installer now grants `USE CATALOG` on the results catalog and `USE SCHEMA, SELECT` on the results schema to you and the operators, except the identity the jobs run as (it owns the tables). With `run_as` set, that is you and every operator; without it, the jobs run as you, so the other operators. When a service principal runs the installer, only the operators. Each operator must be a user email or a service principal application ID. If a grant fails (you don't own the catalog or schema), it prints the statement for an admin. Removing an operator later doesn't revoke the grant.
@@ -699,14 +699,14 @@ For the CLIs the order is `--deadline`, then `UGMIG_DEADLINE`, then the built-in
 
 ### Installer settings
 
-The settings cell calls `install(...)`. `None` keeps the current install's setting or the documented default. Existing notebook-job parameters are used only when the corresponding argument is `None`. To clear a setting the install already has (back to its default), pass `"none"` (or `"off"`); an empty list or string keeps it, like `None`. The yes/no settings (`create_target`, `allow_secret_read`, `adopt_app`, `allow_downgrade`, `second_install`) take `True` or `False` (`"yes"`/`"no"`, `"true"`/`"false"` and `1`/`0` work too, in any case, and `"y"`/`"n"` too); any other value stops the run before anything changes, with a message that names the setting. For the name settings (`app_name`, `catalog`, `results_schema`, `install_folder`, `warehouse`), `"none"` and `"off"` mean the same as `None`.
+The settings cell calls `install(...)`. `None` keeps the current install's setting or the documented default. Notebook-job parameters, by their 0.11.0 names or the names up to 0.10.4 (see [Notebook jobs](#installer-settings) below), are used only when the corresponding argument is `None`. To clear a setting the install already has (back to its default), pass `"none"` (or `"off"`); an empty list or string keeps it, like `None`. The yes/no settings (`create_target`, `allow_secret_read`, `adopt_app`, `allow_downgrade`, `second_install`) take `True` or `False` (`"yes"`/`"no"`, `"true"`/`"false"` and `1`/`0` work too, in any case, and `"y"`/`"n"` too); any other value stops the run before anything changes, with a message that names the setting. For the name settings (`app_name`, `catalog`, `results_schema`, `install_folder`, `warehouse`), `"none"` and `"off"` mean the same as `None`.
 
 **INSTALL notebook:**
 
 | Argument | Default | Notes |
 |---|---|---|
 | `catalog` | workspace default catalog; on an update, the current one | The toolkit creates its results and model-service schemas here |
-| `warehouse` | current warehouse, else an unambiguous running one | Name or ID. A stopped warehouse starts only after confirmation |
+| `warehouse` | current warehouse, else the only running one, else the only warehouse | Name or ID. A stopped warehouse starts only after confirmation, and only when no FIX stops the run |
 | `target_schema` | `<catalog>.ug_migrated`; on an update, the current target | `catalog.schema`. Created after confirmation unless `create_target=False` |
 | `preview` | `True` interactively; `False` for notebook jobs | Preview makes no writes. Set `preview=False` to install or update |
 | `app_name` | `ug-migration-toolkit`, or the only install here | 2-30 lowercase letters, digits or hyphens. Can't be renamed later |
@@ -735,6 +735,31 @@ The settings cell calls `install(...)`. `None` keeps the current install's setti
 | 5 | `05_remove_logs` | Remove apply logs | `no` | `no` keeps them, so kept services can be rolled back later |
 | 6 | `06_results_schema` | Results schema | blank | `catalog.schema`, only if the run asks for it |
 | 7 | `07_adopt_app` | Also remove an app the installer didn't make | `no` | An app deployed by the bundle, or a non-toolkit app with the same name |
+
+**Notebook jobs.** A job that runs a notebook sets the same settings as job parameters, and always runs with `preview=False`. Each setting has a 0.11.0 name, and the names that installers up to 0.10.4 used keep working: the run prints which ones it read. A job that sets both names of one setting to different values stops, with nothing changed. Point the job at the 0.11.0 notebook file first: up to 0.10.4 one notebook did both, so a job with `action` set to `uninstall: ...` must run the UNINSTALL notebook, and the INSTALL notebook stops if it gets one.
+
+| Setting | 0.11.0 job parameter | Name up to 0.10.4 |
+|---|---|---|
+| `catalog` | `01_catalog` | `results_catalog` |
+| `warehouse` | `02_warehouse` | `warehouse` |
+| `target_schema` | `03_target` | (none) |
+| `app_name` | `04_app_name` | `app_name` |
+| `operators` | `05_operators` | `operators` |
+| `run_as` | `06_run_as` | `run_as` |
+| `create_target` | `07_create_target` | (none) |
+| `results_schema` | `08_results_schema` | `results_schema` |
+| `install_folder` | `09_install_folder` | `install_folder` |
+| `secret_schemas` | `10_secret_schemas` | `secret_schemas` |
+| `allow_secret_read` | `11_allow_secret_read` | `allow_secret_read` |
+| `deadline` | `12_deadline` | `deadline` |
+| `central_workspaces` | `13_central_workspaces` | `central_workspaces` |
+| `central_secret` | `14_central_secret` | `central_secret` |
+| `adopt_app` | `15_adopt_app` | `adopt_app` |
+| `allow_downgrade` | `16_allow_downgrade` | `allow_downgrade` |
+| `second_install` | `17_second_install` | `second_install` |
+| Uninstall: action | `01_action` (`preview`, `remove`) | `action` (`uninstall: preview`, `uninstall: remove`) |
+| Uninstall: app name, roll back, remove tables, remove logs, adopt | `02_app_name`, `03_rollback_services`, `04_drop_data`, `05_remove_logs`, `07_adopt_app` | `app_name`, `rollback_services`, `drop_data`, `remove_logs`, `adopt_app` |
+| Uninstall: results schema | `06_results_schema` (`catalog.schema`) | `results_catalog` and `results_schema` |
 
 ### Blockers and warnings
 

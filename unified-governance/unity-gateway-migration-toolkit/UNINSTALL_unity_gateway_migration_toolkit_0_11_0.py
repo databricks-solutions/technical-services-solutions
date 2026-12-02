@@ -61,7 +61,7 @@ if not _in_job():
     for _old in OLD_WIDGETS + INSTALL_WIDGETS:
         if _widget_exists(_old):
             dbutils.widgets.remove(_old)
-if MODE == "uninstall":
+if MODE == "uninstall" and not _in_job():  # in a job, a widget is set only when the job passes it (old or new name)
     dbutils.widgets.dropdown("01_action", "preview", ["preview", "remove"], "1. Action (preview changes nothing)")
     dbutils.widgets.text("02_app_name", "", "2. App name (blank = the only install in this workspace)")
     dbutils.widgets.dropdown("03_rollback_services", "no", ["no", "yes"],
@@ -745,12 +745,12 @@ JOB_PLACEHOLDERS = ("<choose a catalog>", "<choose a warehouse>", "<keep the cur
 RELEASED_USED: list[str] = []  # "old (now new)" for the note a job run prints
 
 
-def job_param(new: str, old: str | None, default: str = "") -> tuple[str, str]:
+def job_param(new: str, old: str | None) -> tuple[str, str]:
     """(value, parameter name) of a notebook-job parameter: the 0.11.0 name, else the name released installers used.
-    default is the value of a widget the notebook declares: a job that doesn't pass the new name gets it, so it counts
-    as not set. Both set to different values stops the run: never pick one for the user."""
+    Both set to different values stops the run: never pick one for the user. (No notebook declares these widgets in a
+    job, so a value is set only when the job passes it, and an explicit "no" counts.)"""
     n = widget(new).strip()
-    n = "" if default and n == default else n
+    n = "" if n in JOB_PLACEHOLDERS else n
     o = widget(old).strip() if old else ""
     o = "" if o in JOB_PLACEHOLDERS else o
     if n and o and n.lower() != o.lower():
@@ -814,14 +814,25 @@ UNINSTALL_DEFAULTS = {"03_rollback_services": "no", "04_drop_data": "no", "05_re
 
 
 def uninstall_param(new: str) -> str:
-    """An uninstall widget, or the name released installers used. The new name wins when it isn't its default."""
-    value = job_param(new, RELEASED_UNINSTALL_PARAMS.get(new), UNINSTALL_DEFAULTS.get(new, ""))[0]
-    return value or UNINSTALL_DEFAULTS.get(new, "")
+    """An uninstall widget, or the name released installers used. A yes/no setting is yes or no in any common
+    spelling; anything else stops the run (never a silent no)."""
+    value, name = job_param(new, RELEASED_UNINSTALL_PARAMS.get(new))
+    if new not in UNINSTALL_DEFAULTS:
+        return value
+    low = value.lower()
+    if low in ("", "current"):
+        return UNINSTALL_DEFAULTS[new]
+    if low in ("yes", "true", "1", "y"):
+        return "yes"
+    if low in ("no", "false", "0", "n"):
+        return "no"
+    raise ValueError(f"Nothing was changed: job parameter {name} must be yes or no, not {value!r}")
 
 
 if UNINSTALL:
-    _action = widget("01_action").strip()
-    _action = "" if _action == "preview" else _action  # the widget's default: a job that doesn't pass it gets it
+    _action = widget("01_action").strip().lower()
+    if _action not in ("", "preview", "remove"):
+        raise ValueError(f"Nothing was changed: 01_action must be preview or remove, not {_action!r}")
     _old_action = {"uninstall: remove": "remove", "uninstall: preview": "preview"}.get(_released_action, "")
     if _action and _old_action and _action != _old_action:
         raise ValueError(f"Nothing was changed: job parameters 01_action ({_action!r}) and action "
@@ -839,7 +850,8 @@ if UNINSTALL:
     _rel_cat = widget("results_catalog").strip()
     _rel_cat = "" if _rel_cat in JOB_PLACEHOLDERS else _rel_cat
     _rel = f"{_rel_cat}.{widget('results_schema').strip()}".rstrip(".") if _rel_cat else ""
-    if _given and _rel and _given.lower() != _rel.lower() and "." in _rel:
+    if _given and _rel and (_given.lower() != _rel.lower() if "." in _rel
+                            else _given.split(".", 1)[0].lower() != _rel.lower()):
         raise ValueError(f"Nothing was changed: job parameters 06_results_schema ({_given!r}) and results_catalog/"
                          f"results_schema ({_rel!r}) disagree. Those are the names earlier versions used: keep one")
     if _rel and not _given:
@@ -877,7 +889,7 @@ REMOVE_LOGS = (uninstall_param("05_remove_logs") if UNINSTALL else "") == "yes"
 ROLLBACK = (uninstall_param("03_rollback_services") if UNINSTALL else "") == "yes"
 if RELEASED_USED:
     print("read job parameters by the names earlier versions used: " + ", ".join(dict.fromkeys(RELEASED_USED))
-          + ". They keep working; the new names are in INSTALL.md")
+          + ". They keep working; the new names are in USER_GUIDE.md (Installer settings)")
 IS_SP = is_service_principal(me)
 try:  # the same source the jobs and scans use (x-databricks-org-id): get_workspace_id() can differ on some workspaces
     import requests as _requests
@@ -1272,15 +1284,27 @@ TARGET, target_problem = parse_target(pick(TARGET_RAW, SAVED["target"] or SAVED_
 LEGACY_TARGET_REPLACED = ""  # the old default target, dropped because its catalog doesn't exist
 if (not UNINSTALL and not TARGET_RAW.strip() and TARGET == LEGACY_TARGET and CATALOG
         and f"{CATALOG}.{TARGET_SCHEMA_NAME}" != LEGACY_TARGET):
+    _legacy_cat, _legacy_sch = LEGACY_TARGET.split(".", 1)
     try:
-        w.catalogs.get(LEGACY_TARGET.split(".", 1)[0])
-    except (NotFound, ResourceDoesNotExist):  # no service can be in a catalog that doesn't exist: nothing to keep
-        LEGACY_TARGET_REPLACED, TARGET = TARGET, f"{CATALOG}.{TARGET_SCHEMA_NAME}"
-        print(f"schema for new model services: {LEGACY_TARGET_REPLACED} was this install's default, but catalog "
-              f"{LEGACY_TARGET_REPLACED.split('.', 1)[0]} doesn't exist, so no service can be in it. Using {TARGET} "
-              "(set target_schema to choose another)")
+        w.catalogs.get(_legacy_cat)
+        _legacy_gone = False
+    except (NotFound, ResourceDoesNotExist):
+        _legacy_gone = True
     except DatabricksError:  # it may exist and you can't see it: keep it, the check below says what's needed
-        pass
+        _legacy_gone = False
+    if _legacy_gone:  # and no apply run of this install created services there (also if the catalog is only hidden)
+        try:
+            _legacy_runs = spark.sql(
+                f"SELECT count(*) AS n FROM `{CATALOG}`.`{SCHEMA}`.ug_migration_applies WHERE mode = 'execute' "
+                "AND target_catalog = :c AND target_schema = :s", args={"c": _legacy_cat, "s": _legacy_sch}).collect()
+            _legacy_gone = not _legacy_runs[0]["n"]
+        except Exception as e:  # noqa: BLE001 (no history yet: nothing was applied; can't read it: keep the target)
+            _legacy_gone = "TABLE_OR_VIEW_NOT_FOUND" in str(e) or "SCHEMA_NOT_FOUND" in str(e)
+    if _legacy_gone:  # no service can be in a catalog that doesn't exist: nothing to keep
+        LEGACY_TARGET_REPLACED, TARGET = TARGET, f"{CATALOG}.{TARGET_SCHEMA_NAME}"
+        print(f"schema for new model services: this install used {LEGACY_TARGET_REPLACED}, but catalog {_legacy_cat} "
+              f"doesn't exist and no apply run created services there. Using {TARGET} (set target_schema to choose "
+              "another)")
 CREATE_TARGET = pick(CREATE_TARGET_RAW,
                      {True: "yes", False: "no"}.get(SAVED_MARKER.get("create_target"), ""), "yes") == "yes"
 SECRET_SCHEMAS, secret_problem = parse_secret_schemas(pick(SECRET_SCHEMAS_RAW, SAVED["secret_schemas"], ""))
@@ -1627,6 +1651,21 @@ def preflight() -> tuple[list[str], list[str], str]:
                                  f"USE SCHEMA, CREATE TABLE, MODIFY ON SCHEMA `{CATALOG}`.`{SCHEMA}` TO `{me}`")
                 else:
                     passed("Results schema", f"{RESULTS} exists and you can write to it")
+        # Checks that need no warehouse first: starting it is the one write before the plan, never while a FIX stops.
+        role_problem = run_as_user_problem(RUN_AS)
+        if role_problem:
+            found.append(role_problem)
+        elif RUN_AS:
+            passed("Run-as service principal", f"you can run jobs as {RUN_AS}")
+        if CENTRAL_WORKSPACES:
+            central_checks(found)
+        prev = installed_version(EXISTING_APP)
+        note = f"version: {prev} -> {TOOLKIT_VERSION}" if prev else f"version: new install of {TOOLKIT_VERSION}"
+        problem = downgrade_problem(prev, TOOLKIT_VERSION, ALLOW_DOWNGRADE)
+        if problem:
+            found.append(problem)
+        else:
+            passed("Version", f"update {prev} -> {TOOLKIT_VERSION}" if prev else f"new install of {TOOLKIT_VERSION}")
         # Starting the warehouse is the one write before the plan: never while a FIX already stops the run.
         _fix_first = bool(found) and not INSTALL_PREVIEW
         wh_problem = start_warehouse(allow_start=not INSTALL_PREVIEW and not found)
@@ -1651,20 +1690,6 @@ def preflight() -> tuple[list[str], list[str], str]:
                              + system_table_fix([schema_name], me)[1:] + ". Error: " + "; ".join(e for _, e in tables))
             if not missing:
                 passed("System tables", "the warehouse can read the four the snapshot and scans use")
-        role_problem = run_as_user_problem(RUN_AS)
-        if role_problem:
-            found.append(role_problem)
-        elif RUN_AS:
-            passed("Run-as service principal", f"you can run jobs as {RUN_AS}")
-        if CENTRAL_WORKSPACES:
-            central_checks(found)
-        prev = installed_version(EXISTING_APP)
-        note = f"version: {prev} -> {TOOLKIT_VERSION}" if prev else f"version: new install of {TOOLKIT_VERSION}"
-        problem = downgrade_problem(prev, TOOLKIT_VERSION, ALLOW_DOWNGRADE)
-        if problem:
-            found.append(problem)
-        else:
-            passed("Version", f"update {prev} -> {TOOLKIT_VERSION}" if prev else f"new install of {TOOLKIT_VERSION}")
         if not found and cat is not None and schema is None:
             if INSTALL_PREVIEW:
                 CHECKS.append(("note", "Results schema", f"{RESULTS} will be created after you set preview=False"))

@@ -385,6 +385,14 @@ class FakeWS:
         m = re.match(r"CREATE SCHEMA IF NOT EXISTS `(\w+)`\.`(\w+)`", s)
         if m:
             self.schemas.setdefault(f"{m[1]}.{m[2]}", {"owner": self.me, "comment": ""})
+        m = re.search(r"SELECT count\(\*\) AS n FROM `(\w+)`\.`(\w+)`\.ug_migration_applies WHERE mode = 'execute' "
+                      r"AND target_catalog = :c AND target_schema = :s", s)
+        if m:  # execute runs into one target (the legacy-target check)
+            applies = self.tables.get(f"{m[1]}.{m[2]}.ug_migration_applies")
+            if applies is None:
+                raise Exception("[TABLE_OR_VIEW_NOT_FOUND] The table or view does not exist")
+            rows = [{"n": sum(1 for r in applies if r.get("mode") == "execute" and r.get("target_catalog") == args["c"]
+                              and r.get("target_schema") == args["s"])}]
         if "ug_migration_applies a" in s:  # pending executes
             m = re.search(r"FROM `(\w+)`\.`(\w+)`\.ug_migration_applies a", s)
             full = f"{m[1]}.{m[2]}"
@@ -1023,7 +1031,7 @@ def test_an_update_keeps_catalog_and_warehouse_unless_you_pick_others(monkeypatc
 
 
 def test_uninstall_notebook_widgets(monkeypatch):
-    lab = _labels(monkeypatch, uninstall_widgets("uninstall: preview"))
+    lab = _labels(monkeypatch, {**uninstall_widgets("uninstall: preview"), "__interactive__": True})
     assert list(lab) == ["01_action", "02_app_name", "03_rollback_services", "04_drop_data", "05_remove_logs",
                          "06_results_schema", "07_adopt_app"]
     assert "preview changes nothing" in lab["01_action"]
@@ -1866,7 +1874,7 @@ def test_an_update_from_0_10_replaces_the_old_target_when_its_catalog_doesnt_exi
     ids = _seed_legacy_target(ws)
     res = run_notebook(monkeypatch, ws, {"__mode__": "install", "02_warehouse": WH_LABEL})
     assert not res.raised, res.status
-    assert "ai_gateway.migrated was this install's default, but catalog ai_gateway doesn't exist" in res.text
+    assert "this install used ai_gateway.migrated, but catalog ai_gateway doesn't exist and no apply run" in res.text
     assert {p.name: p.default for p in ws.jobs[ids["scan"]].parameters}["target_schema"] == "ug_migrated"
     assert _env(ws)["UGMIG_DEFAULT_TARGET"] == "main.ug_migrated" and "main.ug_migrated" in ws.schemas
     assert "catalog ai_gateway doesn't exist or you can't see it" not in res.text
@@ -1882,6 +1890,17 @@ def test_an_update_from_0_10_keeps_the_old_target_when_its_catalog_exists(monkey
     assert {p.name: p.default for p in ws.jobs[ids["scan"]].parameters}["target_catalog"] == "ai_gateway"
     assert _env(ws)["UGMIG_DEFAULT_TARGET"] == "ai_gateway.migrated"
     assert "main.ug_migrated" not in ws.schemas and "was this install's default" not in res.text
+
+
+def test_the_legacy_target_is_kept_when_an_apply_run_created_services_there(monkeypatch):
+    """Even with the catalog not found (it may only be hidden from you), a run that applied there keeps the target."""
+    ws = FakeWS()
+    _seed_legacy_target(ws)
+    ws.tables["main.ug_migration.ug_migration_applies"].append(
+        {"apply_id": "cccccccc-0000-0000-0000-000000000003", "mode": "execute", "status": "SUCCEEDED",
+         "target_catalog": "ai_gateway", "target_schema": "migrated", "started_at": "2026-11-01T00:00:00Z"})
+    res = run_notebook(monkeypatch, ws, {"__mode__": "install", "02_warehouse": WH_LABEL})
+    assert _env(ws)["UGMIG_DEFAULT_TARGET"] == "ai_gateway.migrated" and "this install used" not in res.text
 
 
 def test_an_explicit_legacy_target_is_never_replaced(monkeypatch):
@@ -2687,3 +2706,67 @@ def test_later_cleanup_with_an_unreadable_history_prints_the_rollback_for_each_l
     assert "can't be read, so services from these runs may still be in place" in res.text
     assert f"rollback --log {A1}.jsonl" in res.text and "set 5. Remove apply logs = yes" not in res.text
     assert f"{FOLDER}/apply_logs/{A1}.jsonl" in ws.files
+
+
+@pytest.mark.parametrize("new,old", [("04_drop_data", "drop_data"), ("03_rollback_services", "rollback_services"),
+                                     ("05_remove_logs", "remove_logs"), ("07_adopt_app", "adopt_app")])
+def test_an_explicit_no_under_the_new_name_is_not_overridden_by_an_old_yes(monkeypatch, new, old):
+    """Review of the fix for Shidong's review: an explicit 04_drop_data=no lost to drop_data=yes and dropped data."""
+    ws = FakeWS()
+    seed_install(ws, pending=[(A1, 2, RUN1)], logs=[A1])
+    before = snapshot_of(ws)
+    res = run_notebook(monkeypatch, ws, {"__mode__": "uninstall", "01_action": "remove", new: "no", old: "yes"})
+    assert res.raised and f"{new} ('no') and {old} ('yes') disagree" in res.status, res.status
+    assert snapshot_of(ws) == before
+
+
+def test_an_explicit_preview_is_not_overridden_by_an_old_remove(monkeypatch):
+    ws = FakeWS()
+    seed_install(ws)
+    before = snapshot_of(ws)
+    res = run_notebook(monkeypatch, ws, {"__mode__": "uninstall", "01_action": "preview", "action": "uninstall: remove"})
+    assert res.raised and "01_action ('preview') and action ('uninstall: remove') disagree" in res.status
+    assert snapshot_of(ws) == before
+    res = run_notebook(monkeypatch, ws, {"__mode__": "uninstall", "01_action": "Remove!"})
+    assert res.raised and "01_action must be preview or remove" in res.status and snapshot_of(ws) == before
+
+
+def test_uninstall_yes_no_job_parameters_take_any_common_spelling_and_stop_on_others(monkeypatch):
+    ws = FakeWS()
+    seed_install(ws)
+    before = snapshot_of(ws)
+    bad = run_notebook(monkeypatch, ws, {"__mode__": "uninstall", "01_action": "remove", "drop_data": "maybe"})
+    assert bad.raised and "job parameter drop_data must be yes or no, not 'maybe'" in bad.status
+    assert snapshot_of(ws) == before
+    res = run_notebook(monkeypatch, ws, {"__mode__": "uninstall", "action": "uninstall: remove", "drop_data": "YES"})
+    assert res.status == "exit: uninstalled", res.status
+    assert "main.ug_migration" not in ws.schemas
+
+
+def test_an_uninstall_job_whose_old_catalog_differs_from_06_stops(monkeypatch):
+    ws = FakeWS()
+    seed_install(ws)
+    res = run_notebook(monkeypatch, ws, {"__mode__": "uninstall", "results_catalog": "other",
+                                         "06_results_schema": "main.ug_migration"})
+    assert res.raised and "disagree" in res.status
+
+
+def test_a_placeholder_under_the_new_name_is_unset(monkeypatch):
+    ws = FakeWS()
+    res = run_notebook(monkeypatch, ws, {"__mode__": "install", "__legacy_job__": True, "01_catalog": "<choose a catalog>",
+                                         "results_catalog": "main", "warehouse": WH_LABEL})
+    assert not res.raised, res.status
+    assert "main.ug_migration" in ws.schemas
+
+
+def test_the_warehouse_isnt_started_before_a_later_fix_either(monkeypatch):
+    """Review of the fix for Shidong's review: the downgrade, run-as and central checks ran after the warehouse."""
+    ws = FakeWS()
+    seed_install(ws, version="9.9.9")
+    ws.files[f"{FOLDER}/ug_migration_toolkit.marker"] = json.dumps(
+        {"app": APP, "version": "9.9.9", "results": "main.ug_migration", "folder": FOLDER, "installed_by": ME,
+         "operators": [ME]}).encode()
+    ws.warehouses[WH_ID]["state"] = "STOPPED"
+    res = run_notebook(monkeypatch, ws, install_widgets())
+    assert res.raised and "downgrade" in res.status
+    assert ws.warehouses[WH_ID]["state"] == "STOPPED"

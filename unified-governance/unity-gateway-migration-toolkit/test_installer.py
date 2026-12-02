@@ -2554,12 +2554,14 @@ def test_later_cleanup_with_remove_logs_removes_the_logs_and_the_folder(monkeypa
     seed_install(ws, logs=[A1])  # an apply run that was rolled back: no services in place, its log kept
     assert not run_notebook(monkeypatch, ws, uninstall_widgets(drop_data="no")).raised
     assert f"{FOLDER}/apply_logs/{A1}.jsonl" in ws.files
+    ws.dirs.update({FOLDER, f"{FOLDER}/apply_logs"})  # a real workspace has the folders (the fake lists them here)
     keep = run_notebook(monkeypatch, ws, uninstall_widgets("uninstall: preview", results_schema="main.ug_migration"))
     assert "set 5. Remove apply logs = yes to remove them and the folder" in keep.text
     res = run_notebook(monkeypatch, ws, uninstall_widgets(drop_data="yes", remove_logs="yes",
                                                           results_schema="main.ug_migration"))
     assert res.status == "exit: uninstalled", res.status
     assert not [f for f in ws.files if f.startswith(FOLDER + "/")] and "main.ug_migration" not in ws.schemas
+    assert FOLDER not in ws.dirs and f"{FOLDER}/apply_logs" not in ws.dirs
 
 
 def test_later_cleanup_refuses_to_remove_logs_that_kept_services_need(monkeypatch):
@@ -2778,3 +2780,47 @@ def test_the_operators_fix_in_a_job_names_the_job_parameter(monkeypatch):
     seed_install(ws, operators=None)
     res = run_notebook(monkeypatch, ws, {"__mode__": "install", "__legacy_job__": True, "02_warehouse": WH_LABEL})
     assert res.raised and f"Set job parameter 05_operators to {ME}" in res.status
+
+
+def test_uninstall_keeps_the_install_folder_and_a_file_that_isnt_the_toolkits(monkeypatch):
+    """Andres Garcia's review of 0.11.0: delete_path is recursive, so pin that the folder itself goes only when empty
+    (and only with this app's marker), and that nothing but the toolkit's own paths is deleted."""
+    ws = FakeWS()
+    seed_install(ws)
+    ws.files[f"{FOLDER}/my_notes.txt"] = b"mine"
+    res = run_notebook(monkeypatch, ws, uninstall_widgets(drop_data="yes"))
+    assert res.status == "exit: uninstalled", res.status
+    assert ws.files.get(f"{FOLDER}/my_notes.txt") == b"mine"
+    left = sorted(p for p in ws.files if p.startswith(FOLDER + "/"))
+    assert left == [f"{FOLDER}/my_notes.txt"], left
+
+
+def test_later_cleanup_keeps_the_folder_and_a_file_that_isnt_the_toolkits(monkeypatch):
+    ws = FakeWS()
+    seed_install(ws, logs=[A1])
+    assert not run_notebook(monkeypatch, ws, uninstall_widgets(drop_data="no")).raised
+    ws.files[f"{FOLDER}/my_notes.txt"] = b"mine"
+    ws.files[f"{FOLDER}/apply_logs/my_readme.txt"] = b"mine too"
+    ws.dirs.update({FOLDER, f"{FOLDER}/apply_logs"})  # a real workspace has the folders (the fake lists them here)
+    res = run_notebook(monkeypatch, ws, uninstall_widgets(drop_data="yes", remove_logs="yes",
+                                                          results_schema="main.ug_migration"))
+    assert res.status == "exit: uninstalled", res.status
+    left = sorted(p for p in ws.files if p.startswith(FOLDER + "/"))
+    assert left == [f"{FOLDER}/apply_logs/my_readme.txt", f"{FOLDER}/my_notes.txt"], left
+    assert FOLDER in ws.dirs and f"{FOLDER}/apply_logs" in ws.dirs
+
+
+def test_a_schema_kept_for_another_reason_says_why(monkeypatch):
+    """Andres Garcia's review of 0.11.0: every failed DROP SCHEMA said 'other objects are in it'."""
+    ws = FakeWS()
+    seed_install(ws)
+    real = ws.sql
+
+    def sql(stmt, args=None):
+        if stmt.startswith("DROP SCHEMA IF EXISTS `main`.`ug_migration`"):
+            raise Exception("[INSUFFICIENT_PERMISSIONS] User does not own schema")
+        return real(stmt, args)
+    monkeypatch.setattr(ws, "sql", sql)
+    res = run_notebook(monkeypatch, ws, uninstall_widgets(drop_data="yes"))
+    assert "kept schema main.ug_migration (couldn't drop it: [INSUFFICIENT_PERMISSIONS]" in res.text
+    assert "main.ug_migration (other objects are in it)" not in res.text

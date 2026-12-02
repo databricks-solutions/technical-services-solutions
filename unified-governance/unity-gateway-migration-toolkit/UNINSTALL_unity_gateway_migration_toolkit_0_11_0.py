@@ -960,6 +960,11 @@ def read_marker() -> str | None:
         return None
 
 
+def kept_schema_reason(e: Exception) -> str:
+    """Why DROP SCHEMA ... RESTRICT failed: other objects in it, or another error (such as a missing privilege)."""
+    return "other objects are in it" if "SCHEMA_NOT_EMPTY" in str(e) else f"couldn't drop it: {str(e)[:160]}"
+
+
 def delete_path(path: str) -> None:
     try:
         w.workspace.delete(path, recursive=True)
@@ -1208,8 +1213,8 @@ if LEFTOVER and not LEFTOVER_EXIT:
     try:
         spark.sql(f"DROP SCHEMA IF EXISTS `{_rc}`.`{_rs}` RESTRICT")
         print("dropped schema", _given)
-    except Exception:  # noqa: BLE001
-        print("kept schema", _given, "(other objects are in it)")
+    except Exception as e:  # noqa: BLE001
+        print("kept schema", _given, f"({kept_schema_reason(e)})")
     for _t in _ours:
         try:
             _busy = next(iter(w.ai_gateway.list_model_services(parent=f"schemas/{_t}")), None) is not None
@@ -1224,8 +1229,8 @@ if LEFTOVER and not LEFTOVER_EXIT:
                 _c, _s = _t.split(".", 1)
                 spark.sql(f"DROP SCHEMA IF EXISTS `{_c}`.`{_s}` RESTRICT")
                 print("dropped schema", _t, "(the installer created it for new model services; it was empty)")
-            except Exception:  # noqa: BLE001
-                print("kept schema", _t, "(other objects are in it)")
+            except Exception as e:  # noqa: BLE001
+                print("kept schema", _t, f"({kept_schema_reason(e)})")
     if REMOVE_LOGS and _logs and not _pending:  # only the toolkit's files: the logs and a stray marker, then empty folders
         for _n in folder_children(f"{FOLDER}/apply_logs"):
             if _n.endswith(".jsonl") or _n == MARKER_NAME:
@@ -1931,8 +1936,8 @@ if UNINSTALL:
             try:  # RESTRICT: only an empty schema goes
                 spark.sql(f"DROP SCHEMA IF EXISTS `{CATALOG}`.`{SCHEMA}` RESTRICT")
                 print("dropped schema", RESULTS)
-            except Exception:
-                print("kept schema", RESULTS, "(other objects are in it)")
+            except Exception as e:  # noqa: BLE001
+                print("kept schema", RESULTS, f"({kept_schema_reason(e)})")
         else:
             print("kept schema", RESULTS, "(the toolkit didn't create it)")
         # The schema for new model services, when this install created it and it's still empty (no services).
@@ -1958,8 +1963,8 @@ if UNINSTALL:
                     try:  # RESTRICT: only an empty schema goes
                         spark.sql(f"DROP SCHEMA IF EXISTS `{t_cat}`.`{t_sch}` RESTRICT")
                         print("dropped schema", TARGET, "(the installer created it for new model services; it was empty)")
-                    except Exception:
-                        print("kept schema", TARGET, "(other objects are in it)")
+                    except Exception as e:  # noqa: BLE001
+                        print("kept schema", TARGET, f"({kept_schema_reason(e)})")
     remove, keep, _, _ = uninstall_plan(DROP, REMOVE_LOGS, ROLLBACK, st["pending"], st["logs"], st["unmatched"], RESULTS,
                                         FOLDER, marker_ok)
     print("Done. Kept:\n- " + "\n- ".join(keep) if keep else "Done.")

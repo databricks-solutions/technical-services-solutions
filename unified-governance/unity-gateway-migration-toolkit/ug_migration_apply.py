@@ -453,6 +453,37 @@ def guardrail_items(row: planner.PlanRow) -> list[str]:
 CARRIED_GATEWAY_KEYS = ("rate_limits", "guardrails", "inference_table_config", "usage_tracking_config", "fallback_config")
 
 
+def _job_identity(w) -> str | None:
+    """Who this run acts as (user name or service principal application ID); None when it can't be read."""
+    try:
+        return w.current_user.me().user_name
+    except Exception:  # noqa: BLE001
+        return None
+
+
+REQUESTER_RE = re.compile(r"[^@\s`]+@[^@\s`]+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def requester_grants(requester: str, job_identity: str | None) -> tuple[list[dict], str | None]:
+    """(grants, why none). EXECUTE for the person who asked for the run, when the job runs as someone else.
+
+    requested_by is a job parameter, so this is a grant target: the job's identity grants EXECUTE to whoever it
+    names. That is safe because only the job's owner, workspace admins and the app's service principal can start
+    the job, and the app sets requested_by from the signed-in user. Keep it that way: widening who can start the
+    apply job widens who can direct this grant. Only a user (an email) or a service principal (an application ID)
+    is accepted, never a group. No grant when the job's identity can't be read (no grant on a guess)."""
+    who = (requester or "").strip()
+    if not who:
+        return [], None
+    if job_identity is None:
+        return [], "couldn't read which identity this run acts as, so no EXECUTE grant was made for the requester"
+    if who.lower() == job_identity.strip().lower():
+        return [], None
+    if not REQUESTER_RE.fullmatch(who):
+        return [], f"requested_by {who!r} isn't a user email or a service principal application ID: no grant made"
+    return [{"principal": who, "privileges": ["EXECUTE"]}], None
+
+
 def not_carried_over(ep: planner.LegacyEndpoint, row: planner.PlanRow, grants: bool) -> list[str]:
     """Governance on the legacy endpoint that the new model service doesn't get. Every apply item for the service
     lists these (not_carried_over), so the result says plainly what a person still has to redo or decide."""
@@ -763,20 +794,30 @@ class Applier:
     # -- grants ------------------------------------------------------------
 
     def _privileges(self, fqn: str) -> set:
+        """(principal, privilege) pairs on the service. Principals are lowercased: Databricks user names are
+        case-insensitive, and the app lowercases the signed-in user, so Ana@Example.com and ana@example.com match."""
         perms = self.w.grants.get(securable_type="model_service", full_name=fqn).as_dict() or {}
-        return {(a["principal"], p) for a in perms.get("privilege_assignments", []) for p in a.get("privileges", [])}
+        return {(a["principal"].lower(), p) for a in perms.get("privilege_assignments", []) for p in a.get("privileges", [])}
 
     def grant(self, fqn: str, grants: list[dict]) -> None:
         """Add the planned privileges that are missing. Only the privileges added here are recorded (for rollback)."""
         if not grants:
             return
         if not self.execute:
-            self.log(type="grant", name=fqn, action="would_grant", grants=grants)
+            try:  # a read: an existing service (state exists) may already have them
+                have = self._privileges(fqn)
+            except Exception:  # noqa: BLE001 (the service doesn't exist yet, or its grants can't be read)
+                have = set()
+            if all((g["principal"].lower(), p) in have for g in grants for p in g["privileges"]):
+                self.log(type="grant", name=fqn, action="already_granted", grants=grants)
+            else:
+                self.log(type="grant", name=fqn, action="would_grant", grants=grants)
             return
         have = self._privileges(fqn)
-        prior = [{"principal": g["principal"], "privileges": sorted(p for pr, p in have if pr == g["principal"])}
-                 for g in grants]
-        added = [{"principal": g["principal"], "privileges": [p for p in g["privileges"] if (g["principal"], p) not in have]}
+        prior = [{"principal": g["principal"],
+                  "privileges": sorted(p for pr, p in have if pr == g["principal"].lower())} for g in grants]
+        added = [{"principal": g["principal"],
+                  "privileges": [p for p in g["privileges"] if (g["principal"].lower(), p) not in have]}
                  for g in grants]
         added = [a for a in added if a["privileges"]]
         if not added:
@@ -792,7 +833,7 @@ class Applier:
             return []
         have = self._privileges(fqn)
         issues = [f"grant {p} to {g['principal']} missing" for g in grants for p in g["privileges"]
-                  if (g["principal"], p) not in have]
+                  if (g["principal"].lower(), p) not in have]
         self.log(type="verify", name=fqn, action="ok" if not issues else "mismatch", issues=issues, scope="grants")
         return issues
 
@@ -853,7 +894,10 @@ def running_in_logs(log_path: str, target: str, own_apply_id: str | None = None,
 
 def apply(w: WorkspaceClient, endpoint_names: list[str] | None, target_catalog: str, target_schema: str,
           execute: bool, secrets: Secrets, log_path: str, grants: bool = True, ack_guardrails: bool = False,
-          smoke: bool = False, apply_id: str | None = None, is_active=None) -> list[dict]:
+          smoke: bool = False, apply_id: str | None = None, is_active=None, requester: str = "") -> list[dict]:
+    """requester: who asked for this run (the app passes the signed-in user). When the job runs as someone else (a
+    service principal), that identity owns the services it creates, so the requester couldn't see or call them: they
+    get EXECUTE on each service this run creates or finds in place. Only EXECUTE, only these services."""
     apply_id = apply_id or str(uuid.uuid4())
     try:
         w.schemas.get(f"{target_catalog}.{target_schema}")
@@ -877,6 +921,8 @@ def apply(w: WorkspaceClient, endpoint_names: list[str] | None, target_catalog: 
     missing = set(endpoint_names or []) - {r.legacy_endpoint for r in selected}
     a = Applier(w, execute, log_path, apply_id)
     target = f"{target_catalog}.{target_schema}"
+    requester_grant, requester_note = (requester_grants(requester, _job_identity(w)) if (requester or "").strip()
+                                       else ([], None))
     if execute:
         conflicts = running_in_logs(log_path, target, apply_id, is_active=is_active)
         if conflicts:
@@ -884,6 +930,8 @@ def apply(w: WorkspaceClient, endpoint_names: list[str] | None, target_catalog: 
                               "wait for it to finish, or pass its apply_id to check it")
         a._write({"type": "run", "action": "run_start", "target": target, "apply_id": apply_id, "time": _now_iso()})
     try:
+        if requester_note:
+            a.log(type="grant", name=target, action="note", reason=requester_note)
         for n in sorted(missing):
             reason = "not found" if n not in by_name else f"{by_name[n].kind}: not a create_model_service endpoint"
             a.log(type="endpoint", name=n, action="skipped", reason=reason)
@@ -936,21 +984,34 @@ def apply(w: WorkspaceClient, endpoint_names: list[str] | None, target_catalog: 
                 if not execute:
                     if grants and r.grants:
                         a.grant(r.target_service, r.grants)
+                    if state in ("would_create", "exists"):
+                        a.grant(r.target_service, requester_grant)
                     continue
                 if state not in ("created", "exists"):
                     continue
                 # Config first; grants only after the service reads back as planned.
                 if a.verify_config(r.target_service, body, ep.fallback_enabled):
                     continue
+                legacy_grant_failed = False
                 if grants and r.grants:
                     try:
                         a.grant(r.target_service, r.grants)
                     except Exception as ge:
+                        legacy_grant_failed = True
                         a.log(type="model_service", name=r.target_service, action="needs_attention",
                               reason=f"the service is in place but its grants failed ({str(ge)[:300]}): grant "
                                      "EXECUTE/MANAGE by hand or re-run the same selection")
-                        continue
-                    a.verify_grants(r.target_service, r.grants)
+                    else:
+                        a.verify_grants(r.target_service, r.grants)
+                if requester_grant:
+                    try:
+                        a.grant(r.target_service, requester_grant)
+                    except Exception as ge:  # the service works; only the requester's access is missing
+                        a.log(type="model_service", name=r.target_service, action="needs_attention",
+                              reason=f"the service is in place but granting EXECUTE to {requester.strip()} failed "
+                                     f"({str(ge)[:300]}): grant it by hand")
+                if legacy_grant_failed:
+                    continue
                 if smoke and state == "created":
                     a.smoke(r.target_service, body)
             except Manual as m:
@@ -1033,9 +1094,15 @@ def protection_from_runs(runs: list[dict], apply_id: str) -> tuple[dict, set]:
 
 
 def rollback(w: WorkspaceClient, log_path: str, execute: bool, protect=None, apply_id: str | None = None,
-             released=None, force: bool = False, audit_path: str | None = None) -> list[dict]:
+             released=None, force: bool = False, audit_path: str | None = None,
+             only: set | None = None) -> list[dict]:
     """Delete only what this run's log says it created or reused, and only where the object still carries
     this run's apply mark (or is a reused object whose owning run was rolled back). Newest first.
+
+    only: the (type, name) keys a rollback dry run listed as would_delete. When given, an object that is not in it
+    is kept (reason: not in the rollback dry run), whatever the live checks say now. Between the dry run and the
+    rollback another run can be rolled back, which releases objects the dry run kept, and force can make a changed
+    object deletable; neither may delete something the person never saw in the dry run.
 
     Each result is appended to audit_path as it happens (when executing), so a cancelled rollback still
     leaves a record. When audit_path is the source log, a rollback_complete marker is written at the end, only if
@@ -1146,6 +1213,11 @@ def rollback(w: WorkspaceClient, log_path: str, execute: bool, protect=None, app
             if key not in done and key in created_here:
                 emit({"type": typ, "name": name, "action": "note",
                       "reason": "create was interrupted; the object exists and carries this run's mark"})
+            if execute and only is not None and key not in only:
+                emit({"type": typ, "name": name, "action": "kept", "not_in_dry_run": True,
+                      "reason": "not in the rollback dry run that was confirmed (something changed after it ran, for "
+                                "example another run was rolled back); run a new rollback dry run to see it"})
+                continue
             if not execute:
                 deleted.add(key)
                 emit({"type": typ, "name": name, "action": "would_delete"})
@@ -1170,11 +1242,18 @@ def rollback(w: WorkspaceClient, log_path: str, execute: bool, protect=None, app
     # Grants are never revoked. A deleted service takes its grants with it. A service the rollback keeps (another
     # run uses it, it changed since apply, it existed before, or it couldn't be deleted) keeps every grant, because
     # callers may depend on them now: the privileges this run added are listed so an owner can revoke them by hand.
+    # A grant kept on a service that is kept because another run uses it, or that existed before, carries the same
+    # flag: it isn't a problem of its own, so the rollback still counts as done. Without it, a run that reused
+    # another run's service (and granted on it) could never finish its rollback, and that kept the other run's
+    # service protected for good (each run waiting on the other).
+    service_kept = {r["name"]: r for r in out if r.get("type") == "model_service" and r.get("action") == "kept"}
     for e in grant_entries:
         key = ("model_service", e["name"])
         if key in deleted:
             continue
-        emit({"type": "grant", "name": e["name"], "action": "kept", "grants": e["added"],
+        why = service_kept.get(e["name"], {})
+        flags = {f: True for f in ("other_run", "preexisting") if why.get(f)}
+        emit({"type": "grant", "name": e["name"], "action": "kept", "grants": e["added"], **flags,
               "reason": "the service is kept, so the privileges this run added stay; revoke them by hand if they are "
                         "no longer needed"})
 
@@ -1262,7 +1341,8 @@ TEST_TIMEOUT_SECONDS = 120
 SERVICE_NAME_RE = re.compile(r"[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+")
 ENDPOINT_NAME_RE = re.compile(r"[A-Za-z0-9_\-]+")
 DRY_RUN_TTL_HOURS = 24  # an execute must follow a successful dry run of the same settings started this recently
-DRY_RUN_GATED = ("apply", "test_call", "pause_legacy", "enable_tracking", "guardrail_check")  # resume and apply rollback have no dry run
+DRY_RUN_GATED = ("apply", "test_call", "pause_legacy", "enable_tracking", "guardrail_check")  # resume has no dry run
+# An apply rollback follows its own dry run (mode rollback_dry_run, rollback_gate_error).
 PAUSE_TRAFFIC_HOURS = 24  # pause refuses an endpoint with legacy requests this recent, unless force is set
 # AI Gateway settings that PUT /ai-gateway re-sends: the companion script's list plus usage tracking.
 # An endpoint with any other setting set is refused, because the PUT would drop it.
@@ -1297,7 +1377,8 @@ def dry_run_gate_error(dry: dict | None, operation: str, fingerprint: str | None
 
     dry is the dry run's row in ug_migration_applies (mode, operation, status, fingerprint, scan_run_id,
     requested_by, started_at as epoch seconds or a UTC string). The job checks this itself, so starting the job directly can't skip the dry run.
-    requested_by must match when the dry run recorded one; it is a consistency check, not an access control.
+    requested_by must match when the dry run recorded one; it is a consistency check, not an access control (but
+    Apply also grants EXECUTE to it when the job runs as someone else: see requester_grants).
     used_by is the apply_id of an execute that already followed this dry run: each dry run is good for one execute."""
     if dry is None:
         return "execute needs dry_run_id: the apply_id of a successful dry run of the same settings"
@@ -1315,6 +1396,68 @@ def dry_run_gate_error(dry: dict | None, operation: str, fingerprint: str | None
         return f"that dry run is more than {DRY_RUN_TTL_HOURS} hours old; run a dry run again"
     if used_by:
         return f"that dry run was already used by execute {used_by}; run a new dry run"
+    return None
+
+
+ROLLBACK_DRY_RUN_OK = ("SUCCEEDED", "NEEDS_ATTENTION")  # finished rollback dry runs that can unlock a rollback
+
+
+def rollback_dry_run_problem(status: str | None, summary) -> str | None:
+    """Why a rollback dry run can't unlock a rollback, or None when it can.
+
+    A dry run lists what the rollback would delete (would_delete) and what it keeps (kept). It ends NEEDS_ATTENTION
+    whenever it kept something, which is normal: that object stays either way. But run_outcome also sets
+    NEEDS_ATTENTION for error items (an object it couldn't read), and the rollback could then delete an object the dry
+    run never listed. So NEEDS_ATTENTION unlocks the rollback only when every problem item is "kept"; a summary that
+    can't be read is refused (fail closed)."""
+    if status == "SUCCEEDED":
+        return None
+    if status != "NEEDS_ATTENTION":
+        return "that rollback dry run didn't finish; run it again"
+    if isinstance(summary, str):
+        try:
+            summary = json.loads(summary)
+        except ValueError:
+            summary = None
+    if not isinstance(summary, dict):
+        return "that rollback dry run's summary can't be read, so what it checked is unknown; run it again"
+    bad = {a: summary[a] for a in PROBLEM_ACTIONS if a != "kept" and summary.get(a)}
+    if bad:
+        return (f"that rollback dry run has problems other than kept objects ({', '.join(f'{a} {n}' for a, n in bad.items())}), "
+                "so the rollback could delete something it didn't list; fix the cause and run it again")
+    return None
+
+
+def rollback_gate_error(dry: dict | None, rollback_of: str, requested_by: str = "", now: datetime | None = None,
+                        used_by: str | None = None) -> str | None:
+    """Why an apply rollback can't delete anything yet: it must follow a finished, recent rollback dry run of the
+    same execute run (mode rollback_dry_run), which showed what it would delete. Same rules as dry_run_gate_error:
+    the same requester when recorded, at most DRY_RUN_TTL_HOURS old, and good for one rollback."""
+    if dry is None:
+        return "rollback needs dry_run_id: the apply_id of a finished rollback dry run of the same execute run"
+    if dry.get("mode") != "rollback_dry_run" or (dry.get("operation") or "apply") != "apply":
+        return "that run isn't a rollback dry run; run a rollback dry run of this execute run first"
+    if (dry.get("rollback_of") or "") != (rollback_of or ""):
+        return "that rollback dry run is of another execute run; run a rollback dry run of this one"
+    # NEEDS_ATTENTION is a finished dry run too: rollback marks every object it keeps (another run uses it, it
+    # existed before, it changed since apply) as "kept", which counts as a problem. But not when other problems are
+    # in it (rollback_dry_run_problem): a failed, running or errored dry run is refused.
+    problem = rollback_dry_run_problem(dry.get("status"), dry.get("summary"))
+    if problem:
+        return problem
+    # Unlike the execute gate, an empty requester is refused: this is the only path that deletes. The job's
+    # requested_by is a parameter, so this is a consistency check (the right person's dry run), not an authorization
+    # control: who may start the job is decided by the job's permissions and the app's operator check.
+    if not (requested_by or "").strip():
+        return "a rollback needs requested_by (who is rolling back)"
+    if not (dry.get("requested_by") or "").strip():
+        return "that rollback dry run has no recorded requester; run a new one with requested_by set"
+    if dry.get("requested_by") != requested_by:
+        return "that rollback dry run was started by someone else; run your own first"
+    if dry_run_expired(dry.get("started_at"), now):
+        return f"that rollback dry run is more than {DRY_RUN_TTL_HOURS} hours old; run it again"
+    if used_by:
+        return f"that rollback dry run was already used by rollback {used_by}; run a new one"
     return None
 
 

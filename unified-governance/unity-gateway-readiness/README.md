@@ -1,6 +1,6 @@
 # Unity Gateway Readiness Check
 
-A Databricks notebook that checks, end to end, whether a workspace is ready to run production traffic through Unity Gateway. It inventories the target model and MCP services, reads their grants and limits, makes small live calls on every supported API, checks usage, spend, and cost controls, and ends with a verdict dashboard.
+A Databricks notebook that checks, end to end, whether a workspace is ready to run production traffic through Unity Gateway. It inventories the target model and MCP services, reads their grants and limits, makes small live calls on the Chat Completions, Responses, and Anthropic Messages APIs, checks usage, spend, and cost controls, and ends with a verdict dashboard.
 
 Each check returns `PASS`, `FAIL`, `WARN`, `INFO`, `MANUAL`, or `SKIP`. Every `FAIL` and `WARN` comes with the fix.
 
@@ -45,7 +45,7 @@ To test a service principal, run the notebook as a job with **Run as** set to th
 | 1. Platform | Metastore, cloud, region, GovCloud exclusion, caller identity and admin roles, gateway API reachability |
 | 2. Model catalog | Each target model has a model service, live destinations, supported APIs, rate limits, inference table |
 | 3. Access | `system` / `system.ai` / per-service grants for `account users` and an optional principal |
-| 4. Invocation | Live call on every supported API, streaming, `ai_query`, optional parallel burst to surface 429s |
+| 4. Invocation | Live call on each declared Chat Completions, Responses, and Anthropic Messages API (other API types are listed as INFO), streaming, `ai_query`, optional parallel burst to surface 429s |
 | 5. Azure ADI Services | On Azure Databricks, which targets are delivered through ADI, and live proof that ADI is enabled |
 | 6. Custom services | `CREATE SERVICE` on a schema, optional create, query, delete round trip, provider and MCP inventory |
 | 7. MCP services | Each target MCP service exists, tool selection, rate limits, grants, a live `tools/list` call, recent MCP traffic |

@@ -58,7 +58,7 @@
 # MAGIC | 1. Platform | Unity Catalog metastore, cloud, region, GovCloud exclusion, caller identity, gateway API reachability |
 # MAGIC | 2. Model catalog | Each target model has a model service, live destinations, supported APIs, rate limits, inference table |
 # MAGIC | 3. Access | `system` / `system.ai` / per-service grants for `account users` and an optional principal |
-# MAGIC | 4. Invocation | Live call on every supported API, streaming, `ai_query`, optional parallel burst |
+# MAGIC | 4. Invocation | Live call on each declared Chat Completions, Responses, and Anthropic Messages API (other API types are listed as INFO), streaming, `ai_query`, optional parallel burst |
 # MAGIC | 5. Azure ADI Services | On Azure Databricks: which targets are delivered through ADI, and whether ADI is activated (live proof) |
 # MAGIC | 6. Custom services | `CREATE SERVICE` on a schema, optional create, query, delete round trip, provider and MCP services |
 # MAGIC | 7. MCP services | Each target MCP service exists, its tool selection, rate limits, grants, a live `tools/list` call, and recent MCP traffic |
@@ -131,6 +131,7 @@ from datetime import datetime, timezone
 import pandas as pd
 import requests
 from databricks.sdk import WorkspaceClient
+from databricks.sdk.errors import NotFound
 
 w = WorkspaceClient()
 HOST = w.config.host.rstrip("/")
@@ -175,7 +176,26 @@ USAGE_WAIT_S = int(dbutils.widgets.get("usage_wait_seconds") or 0)
 RESULTS_TABLE = dbutils.widgets.get("results_table").strip()
 if RESULTS_TABLE and not TABLE_RE.match(RESULTS_TABLE):
     raise ValueError(f"Invalid results_table {RESULTS_TABLE!r}. Use catalog.schema.table with letters, digits, and '_' only.")
-WORKSPACE_ID = str(w.get_workspace_id())
+
+
+def workspace_id_of():
+    """Workspace (org) ID from the x-databricks-org-id response header.
+
+    WorkspaceClient.get_workspace_id() can return a different ID on some workspaces,
+    and then every workspace_id filter in sections 7-9 silently matches nothing.
+    """
+    try:
+        resp = requests.get(f"{HOST}/api/2.0/clusters/spark-versions", headers=w.config.authenticate(), timeout=30)
+        org = resp.headers.get("x-databricks-org-id")
+        if org:
+            return org
+    except requests.RequestException:
+        pass
+    m = re.search(r"adb-(\d+)\.", HOST)
+    return m.group(1) if m else str(w.get_workspace_id())
+
+
+WORKSPACE_ID = workspace_id_of()
 REQUEST_TAGS = json.dumps({"tool": "ug_readiness", "readiness_run_id": RUN_ID})
 
 # Ordered (prefix, description) pairs. The first prefix that matches a check name supplies its `about` text.
@@ -921,8 +941,7 @@ else:
                     "traffic_percentage": 100,
                 }]}},
             }
-            # None means the create call did not return (for example an interrupt), so the service may exist and is deleted anyway.
-            created = None
+            created = False
             try:
                 created, resp = api("POST", "/api/2.1/unity-catalog/model-services", query={"parent": f"schemas/{TEST_SCHEMA}", "model_service_id": svc_id}, body=body)
                 if not created:
@@ -948,10 +967,17 @@ else:
                         what, fix = classify_error(code, text)
                         record("6 Custom services", "Query temp model service", "FAIL", f"{what}: {text[:300]}", fix)
             finally:
-                if created is not False:
-                    ok_d, resp_d = api("DELETE", f"/api/2.1/unity-catalog/model-services/{fqn}")
-                    if created:
-                        record("6 Custom services", "Delete temp model service", "PASS" if ok_d else "FAIL", fqn if ok_d else resp_d, "" if ok_d else f"Delete {fqn} manually.")
+                # Always delete: a create that timed out on the client, or an interrupt, can still leave the service behind.
+                # A 404 means there is nothing to clean up.
+                try:
+                    w.api_client.do("DELETE", f"/api/2.1/unity-catalog/model-services/{fqn}")
+                    deleted, resp_d = True, fqn if created else f"{fqn} (left behind by the failed create)"
+                except NotFound:
+                    deleted, resp_d = None, f"{fqn} not found"
+                except Exception as e:
+                    deleted, resp_d = False, str(e)
+                if created or deleted is not None:
+                    record("6 Custom services", "Delete temp model service", "FAIL" if deleted is False else "PASS", resp_d, f"Delete {fqn} manually." if deleted is False else "")
     else:
         record("6 Custom services", "Temp model service round trip", "SKIP", "create_test_service = no")
 

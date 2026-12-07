@@ -5,7 +5,7 @@ resources:
     orderflow_job:
       name: orderflow-daily
       tags:
-        project: orderflow
+        Project: orderflow-app-lakebase
       schedule:
         quartz_cron_expression: "0 0 6 * * ?"   # 06:00 daily
         timezone_id: America/New_York

@@ -15,10 +15,12 @@ Each guide covers one method, step by step, with screenshots from a lab environm
 |---|---|
 | [Prerequisite: register the GCS bucket in Unity Catalog](./01-unity-catalog-prerequisite.pdf) | Bucket, storage credential, IAM roles and external location. Needed by every method. |
 | [Serverless compute: private endpoint to Cloud Storage (NCC, Beta)](./02-serverless-ncc-private-endpoint.pdf) | NCC private endpoint rule for Cloud Storage, perimeter ingress rule and workspace attachment. |
-| [Classic compute, option 1: Cloud NAT](./03-classic-cloud-nat.pdf) | The default classic setup and how Google API traffic bypasses NAT. |
+| [Classic compute, option 1: Private Google Access (default path)](./03-classic-private-google-access.pdf) | The default classic path: Private Google Access on the workspace subnet. Cloud NAT is optional and only carries non-Google traffic. |
 | [Classic compute, option 2: Private Google Access with the restricted VIP](./04-classic-restricted-vip.pdf) | Private DNS zone, routes and egress firewall rules for `restricted.googleapis.com`. |
 | [Classic compute, option 3: PSC endpoint for Google APIs](./05-classic-psc-endpoint.pdf) | Private Service Connect endpoint with the `vpc-sc` bundle and the DNS record for Cloud Storage. |
 | [Lock it down: VPC Service Controls around the bucket](./06-vpc-service-controls.pdf) | Data-only perimeter, dry run, ingress rules for classic, control plane and serverless, and enforcement. |
+
+`03-classic-cloud-nat.pdf` is the earlier version of option 1, kept so existing links keep working.
 
 ## Images
 

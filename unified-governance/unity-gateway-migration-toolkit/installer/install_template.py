@@ -452,6 +452,15 @@ def app_update_spec(existing: apps.App, **set_fields) -> apps.App:
     return apps.App(**kept)
 
 
+def rollback_block(folder: str, apply_ids, logs) -> str:
+    """'(note):' and one rollback command per run with a log, or why there are none. Follows a sentence."""
+    cmds = [rollback_command(folder, a) for a in apply_ids if a in logs]
+    if not cmds:
+        return (f": none of them has an apply log in {folder}/apply_logs, so the command line can't roll them back "
+                "(delete those services by hand)")
+    return f" ({DRY_RUN_NOTE}):\n    " + "\n    ".join(cmds)
+
+
 def rollback_command(folder: str, apply_id: str) -> str:
     """The command-line rollback reads a local file, so the log is exported from the workspace first."""
     return (f'databricks workspace export "{folder}/apply_logs/{apply_id}.jsonl" --file {apply_id}.jsonl '
@@ -749,7 +758,22 @@ JOB_PLACEHOLDERS = ("<choose a catalog>", "<choose a warehouse>", "<keep the cur
 RELEASED_USED: list[str] = []  # "old (now new)" for the note a job run prints
 
 
-def job_param(new: str, old: str | None) -> tuple[str, str]:
+YES_WORDS, NO_WORDS = ("yes", "true", "1", "y"), ("no", "false", "0", "n")
+LIST_SETTINGS = ("operators", "secret_schemas", "central_workspaces")
+
+
+def same_value(a: str, b: str, kind: str = "") -> bool:
+    """Whether two spellings of one setting mean the same: yes/true/1, a list in another order or spacing."""
+    a, b = a.strip().lower(), b.strip().lower()
+    if kind == "flag":
+        word = lambda v: "yes" if v in YES_WORDS else "no" if v in NO_WORDS else v  # noqa: E731
+        return word(a) == word(b)
+    if kind == "list":
+        return set(split_list(a)) == set(split_list(b))
+    return a == b
+
+
+def job_param(new: str, old: str | None, kind: str = "") -> tuple[str, str]:
     """(value, parameter name) of a notebook-job parameter: the 0.11.0 name, else the name released installers used.
     Both set to different values stops the run: never pick one for the user. (No notebook declares these widgets in a
     job, so a value is set only when the job passes it, and an explicit "no" counts.)"""
@@ -757,7 +781,7 @@ def job_param(new: str, old: str | None) -> tuple[str, str]:
     n = "" if n in JOB_PLACEHOLDERS else n
     o = widget(old).strip() if old else ""
     o = "" if o in JOB_PLACEHOLDERS else o
-    if n and o and n.lower() != o.lower():
+    if n and o and not same_value(n, o, kind):
         raise ValueError(f"Nothing was changed: job parameters {new} ({n!r}) and {old} ({o!r}) disagree. {old} is the "
                          f"name earlier versions used: keep one of them")
     if o and not n:
@@ -774,7 +798,8 @@ def setting(key: str) -> str:
     case. Anything else is a FIX (FLAG_PROBLEMS), never a silent no."""
     value, label = PARAMS.get(key), key
     if value is None and _in_job():
-        value, param = job_param(SETTING_WIDGETS[key], RELEASED_PARAMS.get(key))
+        value, param = job_param(SETTING_WIDGETS[key], RELEASED_PARAMS.get(key),
+                                 "flag" if key in FLAG_SETTINGS else "list" if key in LIST_SETTINGS else "")
         label = f"job parameter {param}"
     elif value is None:
         value = ""
@@ -820,15 +845,15 @@ UNINSTALL_DEFAULTS = {"03_rollback_services": "no", "04_drop_data": "no", "05_re
 def uninstall_param(new: str) -> str:
     """An uninstall widget, or the name released installers used. A yes/no setting is yes or no in any common
     spelling; anything else stops the run (never a silent no)."""
-    value, name = job_param(new, RELEASED_UNINSTALL_PARAMS.get(new))
+    value, name = job_param(new, RELEASED_UNINSTALL_PARAMS.get(new), "flag" if new in UNINSTALL_DEFAULTS else "")
     if new not in UNINSTALL_DEFAULTS:
         return value
     low = value.lower()
     if low in ("", "current"):
         return UNINSTALL_DEFAULTS[new]
-    if low in ("yes", "true", "1", "y"):
+    if low in YES_WORDS:
         return "yes"
-    if low in ("no", "false", "0", "n"):
+    if low in NO_WORDS:
         return "no"
     raise ValueError(f"Nothing was changed: job parameter {name} must be yes or no, not {value!r}")
 
@@ -1125,6 +1150,8 @@ if UNINSTALL and not MINE and not EXISTING_APP and not exists(MARKER):
     found = install_names(INSTALLS, toolkit_app_names())
     unnamed = [j["name"] for j in INSTALLS if not j["app"]]
     _cmt = None
+    if not _given and _released_catalog:  # a 0.10 job: a blank results_schema meant the default one (Kevin's review)
+        _given = f"{CATALOG}.{SCHEMA}"
     if _given and APP_NAME not in found:  # an earlier uninstall kept the results: this run can still remove them
         try:
             _cmt = w.schemas.get(_given).comment
@@ -1134,8 +1161,12 @@ if UNINSTALL and not MINE and not EXISTING_APP and not exists(MARKER):
         raise ValueError(f"no install named {APP_NAME}; found: {', '.join(found) or 'no toolkit installs in this workspace'}"
                          + (f". Also {len(unnamed)} toolkit job(s) deployed by the bundle without an app name (not "
                             "managed here): " + ", ".join(unnamed) if unnamed else "")
-                         + ("" if _given else ". If an earlier uninstall kept its results, set 6. Results schema to "
-                            "that schema (and 2. App name, if it wasn't the default) to remove them"))
+                         + ("" if _given else (
+                             ". If an earlier uninstall kept its results, set job parameter 06_results_schema to that "
+                             "schema (catalog.schema; or results_catalog and results_schema, the names earlier "
+                             "versions used), and 02_app_name if it wasn't the default, to remove them" if _in_job() else
+                             ". If an earlier uninstall kept its results, set 6. Results schema to that schema (and "
+                             "2. App name, if it wasn't the default) to remove them")))
     # The app and jobs are gone (an earlier uninstall kept the results): remove what's left, only the toolkit's, with
     # the same rules as a normal uninstall for services still in place.
     LEFTOVER = True
@@ -1157,16 +1188,22 @@ if UNINSTALL and not MINE and not EXISTING_APP and not exists(MARKER):
             pass
     try:  # the apply history: without it, nothing can say whether services still need the logs
         _pending, _history = pending_rows(_given, missing_ok=False), True
-    except Exception:  # noqa: BLE001 (a partial drop left the schema without it)
-        _pending, _history = [], False
+    except Exception as e:  # noqa: BLE001
+        if "TABLE_OR_VIEW_NOT_FOUND" not in str(e) and "SCHEMA_NOT_FOUND" not in str(e):
+            # Kevin's review: a permission error isn't a dropped table. Without the history nothing says which
+            # services are still in place, so stop before anything is dropped.
+            raise ValueError(f"Nothing was changed: can't read the apply history in {_given} ({str(e)[:200]}). "
+                             "It's the only record of which services are still in place, so the cleanup stops here. "
+                             f"Ask the owner of the tables in {_given} for SELECT on them, then run again") from e
+        _pending, _history = [], False  # a partial drop left the schema without it
     _logs = {n[: -len(".jsonl")] for n in folder_children(f"{FOLDER}/apply_logs") if re.fullmatch(UUID + r"\.jsonl", n)}
     _missing = [p["apply_id"] for p in _pending if p["apply_id"] not in _logs]
     _stop = []
     if _pending and ROLLBACK:
         _stop.append(f"{len(_pending)} apply run(s) still have services in place, and the apply job is gone with the "
                      "app, so they can't be rolled back here. Roll them back with the command line, from the unzipped "
-                     "toolkit download, then run again, or set 3. Roll back services = no to keep them (" + DRY_RUN_NOTE + "):\n    "
-                     + "\n    ".join(rollback_command(FOLDER, a) for a in _logs & {p["apply_id"] for p in _pending}))
+                     "toolkit download, then run again, or set 3. Roll back services = no to keep them"
+                     + rollback_block(FOLDER, [p["apply_id"] for p in _pending], _logs))
     elif REMOVE_LOGS and _logs and not _history:
         _stop.append(f"the apply history in {_given} can't be read, so nothing says whether services from these runs are "
                      f"still in place: the apply logs in {FOLDER}/apply_logs are kept. Set 5. Remove apply logs = no")
@@ -1197,8 +1234,8 @@ if UNINSTALL and not MINE and not EXISTING_APP and not exists(MARKER):
                       " (set 5. Remove apply logs = yes to remove them and the folder)"))
     if _pending:
         _keeps.append(f"Unity Gateway services created by {len(_pending)} apply run(s): callers that moved to them keep "
-                      "working. Roll them back later with the command line (" + DRY_RUN_NOTE + "):\n    "
-                      + "\n    ".join(rollback_command(FOLDER, p["apply_id"]) for p in _pending if p["apply_id"] in _logs))
+                      "working. Roll them back later with the command line"
+                      + rollback_block(FOLDER, [p["apply_id"] for p in _pending], _logs))
     if _keeps:
         print("Uninstall keeps:\n- " + "\n- ".join(_keeps))
     if PREVIEW:
@@ -1237,7 +1274,7 @@ if LEFTOVER and not LEFTOVER_EXIT:
                 print("kept schema", _t, f"({kept_schema_reason(e)})")
     if REMOVE_LOGS and _logs and not _pending:  # only the toolkit's files: the logs and a stray marker, then empty folders
         for _n in folder_children(f"{FOLDER}/apply_logs"):
-            if _n.endswith(".jsonl") or _n == MARKER_NAME:
+            if re.fullmatch(UUID + r"\.jsonl", _n) or _n == MARKER_NAME:  # only the toolkit's logs
                 delete_path(f"{FOLDER}/apply_logs/{_n}")
         if not folder_children(f"{FOLDER}/apply_logs"):
             delete_path(f"{FOLDER}/apply_logs")
@@ -1458,6 +1495,34 @@ def run_as_user_problem(application_id: str) -> str | None:
             "role, which you don't have (Manager isn't enough): " + RUN_AS_ROLE_FIX.format(sp=application_id))
 
 
+def run_as_workspace_access_note(application_id: str) -> str | None:
+    """NOTE when the run-as service principal may lack the Workspace access entitlement (directly, through the users
+    group, or through one of its groups). Without it the first snapshot fails with UNAUTHORIZED_ERROR (Kevin's review).
+    Best effort and never a FIX: None when it has it, or when it can't be read."""
+    if not application_id:
+        return None
+    want = "workspace-access"
+    try:
+        sps = list(w.service_principals.list(filter=f'applicationId eq "{application_id}"',
+                                             attributes="id,applicationId,entitlements,groups"))
+        if not sps:
+            return (f"service principal {application_id} isn't in this workspace: add it (Settings > Identity and access "
+                    "> Service principals) with Workspace access, or the jobs can't run")
+        sp = sps[0]
+        if want in {e.value for e in (sp.entitlements or [])}:
+            return None
+        groups = list(w.groups.list(filter='displayName eq "users"', attributes="id,entitlements"))
+        groups += [w.groups.get(g.value) for g in (sp.groups or [])[:20] if g.value]
+        if any(want in {e.value for e in (g.entitlements or [])} for g in groups):
+            return None
+    except Exception:  # noqa: BLE001 (can't tell: the first snapshot says so if it's missing)
+        return None
+    return (f"service principal {application_id} doesn't seem to have the Workspace access entitlement (not directly, "
+            "not through the users group or its groups). Without it the jobs fail with \"does not have access to "
+            "Databricks Workspace\". Give it Workspace access: Settings > Identity and access > Service principals > "
+            f"{application_id} > Configurations > Entitlements")
+
+
 def installed_version(existing) -> str:
     """The version of the install in the folder (marker), else the version the existing app was deployed with."""
     marker = parse_marker(read_marker() or "")
@@ -1668,6 +1733,9 @@ def preflight() -> tuple[list[str], list[str], str]:
             found.append(role_problem)
         elif RUN_AS:
             passed("Run-as service principal", f"you can run jobs as {RUN_AS}")
+            access_note = run_as_workspace_access_note(RUN_AS)
+            if access_note:
+                CHECKS.append(("note", "Run-as workspace access", access_note))
         if CENTRAL_WORKSPACES:
             central_checks(found)
         prev = installed_version(EXISTING_APP)
@@ -1918,7 +1986,7 @@ if UNINSTALL:
         delete_path(f"{FOLDER}/output")
         if REMOVE_LOGS:
             for name in folder_children(f"{FOLDER}/apply_logs"):
-                if name.endswith(".jsonl") or name == MARKER_NAME:
+                if re.fullmatch(UUID + r"\.jsonl", name) or name == MARKER_NAME:  # only the toolkit's logs
                     delete_path(f"{FOLDER}/apply_logs/{name}")
             if not folder_children(f"{FOLDER}/apply_logs"):
                 delete_path(f"{FOLDER}/apply_logs")

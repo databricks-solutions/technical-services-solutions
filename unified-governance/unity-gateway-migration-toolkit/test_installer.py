@@ -343,6 +343,8 @@ class FakeWS:
         self.active = set()  # job ids with an active run
         self.files = {}
         self.dirs = set()
+        self.sp_access = None  # {application_id: {"entitlements": [...], "groups": [...]}}; None = lookup fails
+        self.group_entitlements = {}  # {group name or id: [entitlements]}
         self.model_services = {}  # "c.s" -> [service names]
         self.rollback_script = {}  # apply id -> statuses, one per rollback run ("SUCCEEDED" when empty)
         # apply id -> (status, summary) per rollback dry run; default SUCCEEDED with one object to delete
@@ -747,8 +749,25 @@ class FakeWS:
 
         class ServicePrincipals:
             def list(self_inner, filter=None, attributes=None):
+                by_id = re.match(r'applicationId eq "(.*)"', filter or "")
+                if by_id:  # entitlements: only when a test models them (ws.sp_access), else the lookup fails
+                    if ws.sp_access is None:
+                        raise sdk_errors.PermissionDenied("can't list service principals")
+                    info = ws.sp_access.get(by_id[1])
+                    return [] if info is None else [_ns(
+                        application_id=by_id[1], entitlements=[_ns(value=e) for e in info.get("entitlements", [])],
+                        groups=[_ns(value=g) for g in info.get("groups", [])])]
                 name = re.match(r'displayName eq "(.*)"', filter or "")[1]
                 return [_ns(display_name=n, application_id=a) for n, a in ws.sps if n.lower() == name.lower()]
+
+        class Groups:
+            def list(self_inner, filter=None, attributes=None):
+                name = re.match(r'displayName eq "(.*)"', filter or "")[1]
+                return [_ns(id=name, entitlements=[_ns(value=e) for e in ws.group_entitlements[name]])] \
+                    if name in ws.group_entitlements else []
+
+            def get(self_inner, gid):
+                return _ns(id=gid, entitlements=[_ns(value=e) for e in ws.group_entitlements.get(gid, [])])
 
         class AiGateway:
             def list_model_services(self_inner, parent):
@@ -757,7 +776,7 @@ class FakeWS:
         return _ns(current_user=Current(), catalogs=Catalogs(), schemas=Schemas(), warehouses=Warehouses(),
                    ai_gateway=AiGateway(),
                    grants=Grants(), statement_execution=Statements(), workspace=Workspace(), lakeview=Lakeview(),
-                   jobs=Jobs(), apps=Apps(), secrets=Secrets(), service_principals=ServicePrincipals(),
+                   jobs=Jobs(), apps=Apps(), secrets=Secrets(), service_principals=ServicePrincipals(), groups=Groups(),
                    config=_ns(host="https://ws.example.com"),
                    get_workspace_id=lambda: 123, api_client=_ns(do=rule_set))
 
@@ -2487,7 +2506,9 @@ def test_later_cleanup_works_while_another_install_is_in_the_workspace(monkeypat
 
 def test_no_install_found_says_how_to_remove_kept_results(monkeypatch):
     ws = FakeWS()
-    res = run_notebook(monkeypatch, ws, uninstall_widgets(drop_data="yes"))
+    res = run_notebook(monkeypatch, ws, uninstall_widgets(drop_data="yes"))  # a job: name the job parameters
+    assert res.raised and "set job parameter 06_results_schema to that schema" in res.status
+    res = run_notebook(monkeypatch, ws, {**uninstall_widgets(drop_data="yes"), "__interactive__": True})
     assert res.raised and "set 6. Results schema to that schema" in res.status
 
 
@@ -2824,3 +2845,101 @@ def test_a_schema_kept_for_another_reason_says_why(monkeypatch):
     res = run_notebook(monkeypatch, ws, uninstall_widgets(drop_data="yes"))
     assert "kept schema main.ug_migration (couldn't drop it: [INSUFFICIENT_PERMISSIONS]" in res.text
     assert "main.ug_migration (other objects are in it)" not in res.text
+
+
+def test_later_cleanup_stops_when_the_apply_history_cant_be_read_for_another_reason(monkeypatch):
+    """Kevin's second review: a permission error on ug_migration_applies was read as "no history" and the cleanup
+    dropped the tables, the only record of a run with services in place and no log."""
+    ws = _kept_results_with_services(monkeypatch, logs=False)
+    real = ws.sql
+
+    def sql(stmt, args=None):
+        if "ug_migration_applies" in stmt:
+            raise Exception("[INSUFFICIENT_PERMISSIONS] User does not have SELECT on Table 'main.ug_migration.applies'")
+        return real(stmt, args)
+    monkeypatch.setattr(ws, "sql", sql)
+    before = snapshot_of(ws)
+    for action in ("uninstall: preview", "uninstall: remove"):
+        res = run_notebook(monkeypatch, ws, uninstall_widgets(action, drop_data="yes", results_schema="main.ug_migration"))
+        assert res.raised and "can't read the apply history in main.ug_migration" in res.status, res.status
+        assert "INSUFFICIENT_PERMISSIONS" in res.status and snapshot_of(ws) == before
+
+
+@pytest.mark.parametrize("later", [False, True])
+def test_remove_logs_deletes_only_the_toolkits_logs(monkeypatch, later):
+    """Kevin's second review: 5 = yes deleted any *.jsonl in apply_logs, not only <apply_id>.jsonl."""
+    ws = FakeWS()
+    seed_install(ws, logs=[A1])
+    ws.files[f"{FOLDER}/apply_logs/notes.jsonl"] = b"mine"
+    if later:
+        assert not run_notebook(monkeypatch, ws, uninstall_widgets(drop_data="no")).raised
+        res = run_notebook(monkeypatch, ws, uninstall_widgets(drop_data="yes", remove_logs="yes",
+                                                              results_schema="main.ug_migration"))
+    else:
+        res = run_notebook(monkeypatch, ws, uninstall_widgets(drop_data="yes", remove_logs="yes"))
+    assert res.status == "exit: uninstalled", res.status
+    assert ws.files.get(f"{FOLDER}/apply_logs/notes.jsonl") == b"mine"
+    assert f"{FOLDER}/apply_logs/{A1}.jsonl" not in ws.files
+
+
+@pytest.mark.parametrize("new,old,a,b", [("11_allow_secret_read", "allow_secret_read", "no", "false"),
+                                         ("16_allow_downgrade", "allow_downgrade", "Y", "true"),
+                                         ("05_operators", "operators", f"{ME}, b@example.com", f"b@example.com,{ME}")])
+def test_old_and_new_job_parameters_that_mean_the_same_dont_stop(monkeypatch, new, old, a, b):
+    """Kevin's second review: no and false, or one list in another order, stopped the run as a disagreement."""
+    ws = FakeWS()
+    res = run_notebook(monkeypatch, ws, {"__mode__": "install", "__legacy_job__": True, "01_catalog": "main",
+                                         "02_warehouse": WH_LABEL, new: a, old: b})
+    assert not res.raised, res.status
+
+
+def test_uninstall_yes_no_old_and_new_that_mean_the_same_dont_stop(monkeypatch):
+    ws = FakeWS()
+    seed_install(ws)
+    res = run_notebook(monkeypatch, ws, {"__mode__": "uninstall", "01_action": "remove", "04_drop_data": "yes",
+                                         "drop_data": "true"})
+    assert res.status == "exit: uninstalled", res.status
+
+
+def test_a_0_10_uninstall_job_with_only_results_catalog_uses_the_default_results_schema(monkeypatch):
+    """Kevin's second review: action, app_name, drop_data and results_catalog (blank results_schema, the 0.10.4
+    default) were told to set a widget."""
+    ws = FakeWS()
+    seed_install(ws)
+    assert not run_notebook(monkeypatch, ws, uninstall_widgets(drop_data="no")).raised
+    res = run_notebook(monkeypatch, ws, {"__mode__": "uninstall", "action": "uninstall: remove", "app_name": APP,
+                                         "drop_data": "yes", "results_catalog": "main", "results_schema": ""})
+    assert res.status == "exit: uninstalled", res.status
+    assert "main.ug_migration" not in ws.schemas
+
+
+@pytest.mark.parametrize("access,note", [
+    ({SP_ID: {"entitlements": ["workspace-access"]}}, False),
+    ({SP_ID: {"entitlements": [], "groups": ["g1"]}}, True),
+    ({}, True),
+    (None, False),  # can't read: no note
+])
+def test_a_run_as_without_workspace_access_gets_a_note(monkeypatch, access, note):
+    """Kevin's second review: a service principal without Workspace access passed; the first snapshot failed."""
+    ws = FakeWS()
+    ws.sp_access = access
+    res = run_notebook(monkeypatch, ws, install_widgets(run_as=SP_ID))
+    assert not res.raised, res.status
+    assert ("[NOTE] Run-as workspace access" in res.text) == note, res.text[-800:]
+
+
+def test_workspace_access_through_the_users_group_or_another_group_counts(monkeypatch):
+    for groups in ({"users": ["workspace-access"]}, {"g1": ["workspace-access"]}):
+        ws = FakeWS()
+        ws.sp_access = {SP_ID: {"entitlements": [], "groups": ["g1"]}}
+        ws.group_entitlements = groups
+        res = run_notebook(monkeypatch, ws, install_widgets(run_as=SP_ID))
+        assert not res.raised and "Run-as workspace access" not in res.text, groups
+
+
+def test_no_dangling_rollback_sentence_when_no_pending_run_has_a_log(monkeypatch):
+    """Kevin's second review: "Roll them back later with the command line (...):" was followed by a blank line."""
+    ws = _kept_results_with_services(monkeypatch, logs=False)
+    res = run_notebook(monkeypatch, ws, uninstall_widgets("uninstall: preview", results_schema="main.ug_migration"))
+    assert "none of them has an apply log" in res.text
+    assert not re.search(r"\):\n\s*\n", res.text) and not re.search(r"\):\s*$", res.text, re.M)

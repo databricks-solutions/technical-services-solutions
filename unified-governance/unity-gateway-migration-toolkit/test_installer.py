@@ -2943,3 +2943,48 @@ def test_no_dangling_rollback_sentence_when_no_pending_run_has_a_log(monkeypatch
     res = run_notebook(monkeypatch, ws, uninstall_widgets("uninstall: preview", results_schema="main.ug_migration"))
     assert "none of them has an apply log" in res.text
     assert not re.search(r"\):\n\s*\n", res.text) and not re.search(r"\):\s*$", res.text, re.M)
+
+
+def test_a_0_10_uninstall_job_with_only_results_catalog_keeps_the_hint_when_the_default_isnt_there(monkeypatch):
+    """Review of the fixes for Kevin's second review: deriving the default schema hid the hint about 06."""
+    ws = FakeWS()
+    ws.schemas["main.custom_results"] = {"owner": ME, "comment": f"Unity Gateway migration app results (app: {APP})"}
+    res = run_notebook(monkeypatch, ws, {"__mode__": "uninstall", "action": "uninstall: remove", "app_name": APP,
+                                         "drop_data": "yes", "results_catalog": "main", "results_schema": ""})
+    assert res.raised and "set job parameter 06_results_schema" in res.status, res.status
+
+
+def test_later_cleanup_stops_when_the_target_query_is_denied(monkeypatch):
+    ws = FakeWS()
+    seed_install(ws)
+    assert not run_notebook(monkeypatch, ws, uninstall_widgets(drop_data="no")).raised
+    real = ws.sql
+
+    def sql(stmt, args=None):
+        if "SELECT DISTINCT target_catalog" in stmt:
+            raise Exception("[INSUFFICIENT_PERMISSIONS] no SELECT on ug_migration_applies")
+        return real(stmt, args)
+    monkeypatch.setattr(ws, "sql", sql)
+    before = snapshot_of(ws)
+    res = run_notebook(monkeypatch, ws, uninstall_widgets(drop_data="yes", results_schema="main.ug_migration"))
+    assert res.raised and "can't read the apply history" in res.status and snapshot_of(ws) == before
+
+
+def test_drop_warning_without_any_log_says_so_instead_of_a_dangling_colon(monkeypatch):
+    ws = FakeWS()
+    seed_install(ws, pending=[(A1, 2, RUN1)], logs=[])
+    res = run_notebook(monkeypatch, ws, uninstall_widgets("uninstall: preview", drop_data="yes"))
+    warn = [line for line in res.text.splitlines() if "the results tables are removed while" in line]
+    assert warn and "None of them has an apply log" in warn[0] and not warn[0].rstrip().endswith(":")
+
+
+def test_workspace_access_through_a_late_group_counts_and_an_unknown_sp_is_skipped(monkeypatch):
+    ws = FakeWS()
+    ws.sp_access = {SP_ID: {"entitlements": [], "groups": [f"g{i}" for i in range(25)]}}
+    ws.group_entitlements = {"g22": ["workspace-access"]}
+    res = run_notebook(monkeypatch, ws, install_widgets(run_as=SP_ID))
+    assert not res.raised and "Run-as workspace access" not in res.text
+    ws = FakeWS()
+    ws.sp_access = {SP_ID: {"entitlements": [], "groups": [f"g{i}" for i in range(60)]}}  # too many to read: no NOTE
+    res = run_notebook(monkeypatch, ws, install_widgets(run_as=SP_ID))
+    assert not res.raised and "Run-as workspace access" not in res.text

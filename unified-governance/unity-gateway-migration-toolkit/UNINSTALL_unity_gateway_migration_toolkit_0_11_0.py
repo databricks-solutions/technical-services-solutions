@@ -496,9 +496,12 @@ def uninstall_plan(drop: bool, remove_logs: bool, rollback: bool, pending: list[
                             "couldn't be rolled back later: set 3. Roll back services = yes, or keep the results "
                             "tables (4. Remove results tables = no)")
         if drop:
-            warnings.append(f"the results tables are removed while {len(ids)} apply run(s) keep their services. Roll them "
-                            "back later from the command line: download the same toolkit zip, unzip it, and run (" + DRY_RUN_NOTE + "):")
-            warnings += ["  " + rollback_command(folder, a) for a in ids if a in logs]
+            cmds = ["  " + rollback_command(folder, a) for a in ids if a in logs]
+            warnings.append(f"the results tables are removed while {len(ids)} apply run(s) keep their services. " + (
+                "Roll them back later from the command line: download the same toolkit zip, unzip it, and run ("
+                + DRY_RUN_NOTE + "):" if cmds else f"None of them has an apply log in {folder}/apply_logs, so the "
+                "command line can't roll them back (delete those services by hand)"))
+            warnings += cmds
         else:
             keep += [f"roll back later ({DRY_RUN_NOTE}):\n    " + rollback_command(folder, a) for a in ids if a in logs]
     else:
@@ -1146,7 +1149,8 @@ if UNINSTALL and not MINE and not EXISTING_APP and not exists(MARKER):
     found = install_names(INSTALLS, toolkit_app_names())
     unnamed = [j["name"] for j in INSTALLS if not j["app"]]
     _cmt = None
-    if not _given and _released_catalog:  # a 0.10 job: a blank results_schema meant the default one (Kevin's review)
+    _derived = not _given and bool(_released_catalog)
+    if _derived:  # a 0.10 job: a blank results_schema meant the default one (Kevin's review)
         _given = f"{CATALOG}.{SCHEMA}"
     if _given and APP_NAME not in found:  # an earlier uninstall kept the results: this run can still remove them
         try:
@@ -1157,7 +1161,7 @@ if UNINSTALL and not MINE and not EXISTING_APP and not exists(MARKER):
         raise ValueError(f"no install named {APP_NAME}; found: {', '.join(found) or 'no toolkit installs in this workspace'}"
                          + (f". Also {len(unnamed)} toolkit job(s) deployed by the bundle without an app name (not "
                             "managed here): " + ", ".join(unnamed) if unnamed else "")
-                         + ("" if _given else (
+                         + ("" if _given and not _derived else (
                              ". If an earlier uninstall kept its results, set job parameter 06_results_schema to that "
                              "schema (catalog.schema; or results_catalog and results_schema, the names earlier "
                              "versions used), and 02_app_name if it wasn't the default, to remove them" if _in_job() else
@@ -1172,8 +1176,11 @@ if UNINSTALL and not MINE and not EXISTING_APP and not exists(MARKER):
         _targets |= {f"{r[0]}.{r[1]}" for r in spark.sql(
             f"SELECT DISTINCT target_catalog, target_schema FROM `{_rc}`.`{_rs}`.ug_migration_applies "
             "WHERE target_catalog IS NOT NULL AND target_schema IS NOT NULL").collect()}
-    except Exception:  # noqa: BLE001 (no applies table: only the default)
-        pass
+    except Exception as e:  # noqa: BLE001 (no applies table: only the default)
+        if "TABLE_OR_VIEW_NOT_FOUND" not in str(e) and "SCHEMA_NOT_FOUND" not in str(e):
+            raise ValueError(f"Nothing was changed: can't read the apply history in {_given} ({str(e)[:200]}). It's "
+                             "the only record of which services are still in place, so the cleanup stops here. Ask the "
+                             f"owner of the tables in {_given} for SELECT on them, then run again") from e
     _used_by_others = {t for i in INSTALLS if i["app"] != APP_NAME for t in _targets_of(i)}
     _ours, _shared = [], []
     for _t in sorted(_targets - {_given}):
@@ -1504,12 +1511,18 @@ def run_as_workspace_access_note(application_id: str) -> str | None:
         if not sps:
             return (f"service principal {application_id} isn't in this workspace: add it (Settings > Identity and access "
                     "> Service principals) with Workspace access, or the jobs can't run")
-        sp = sps[0]
+        sp = next((x for x in sps if (x.application_id or "").lower() == application_id.lower()), None)
+        if sp is None:  # the filter wasn't applied as expected: can't tell
+            return None
         if want in {e.value for e in (sp.entitlements or [])}:
             return None
-        groups = list(w.groups.list(filter='displayName eq "users"', attributes="id,entitlements"))
-        groups += [w.groups.get(g.value) for g in (sp.groups or [])[:20] if g.value]
-        if any(want in {e.value for e in (g.entitlements or [])} for g in groups):
+        if any(want in {e.value for e in (g.entitlements or [])}
+               for g in w.groups.list(filter='displayName eq "users"', attributes="id,entitlements")):
+            return None
+        ids = [g.value for g in (sp.groups or []) if g.value]
+        if len(ids) > 50:  # too many to read one by one: no NOTE rather than a wrong one
+            return None
+        if any(want in {e.value for e in (w.groups.get(gid).entitlements or [])} for gid in ids):
             return None
     except Exception:  # noqa: BLE001 (can't tell: the first snapshot says so if it's missing)
         return None

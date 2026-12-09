@@ -78,7 +78,8 @@ export function SubProjectLayout() {
         </Tabs.List>
       </Tabs.Root>
       <section aria-label={MODULES.find((m) => m.slug === active)?.label} style={{ paddingTop: 4 }}>
-        <Outlet context={projects} />
+        {/* The key gives each sub-project its own page state: nothing carries over from the last one. */}
+        <Outlet key={projectId} context={projects} />
       </section>
     </div>
   );

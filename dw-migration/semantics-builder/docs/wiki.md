@@ -300,6 +300,7 @@ the agent exists, they apply to each sub-project with a promoted view.
 
 | Gate | Pass when |
 | --- | --- |
+| The tables are Ready | Each source table has a readiness score of 80 or more (see [7.2](#72-the-readiness-score)). |
 | The tables are certified | Each source table has the tag `system.certification_status = certified` (see [7.6](#76-the-certification-tab)). The app reads the tags as you. |
 | The promoted version is approved | A reviewer approved the version that is in Unity Catalog (see [17](#17-approvals-and-reviews)). |
 | The view is promoted | A version is in Unity Catalog. |
@@ -397,6 +398,24 @@ The fix runs one time, as you. The app writes it in the audit log before and aft
 
 > **Caution:** Apply the primary keys before the foreign keys that refer to them. Otherwise the foreign key
 > statement fails.
+
+**Improve until Ready.** A score of 80 or more is Ready. Below it, or with open fixes, the page shows **Improve
+until Ready** (or **Review all fixes** when the score is Ready already):
+
+1. Click **Improve until Ready**. The app asks the AI for more fixes, only for what the open fixes do not cover.
+   It does this for up to 3 rounds. It stops when the score with all open fixes is 80 or more, or when a round
+   finds no new fix.
+2. Read the dialog. It shows the SQL of each open fix. To change or leave out one description or key, click
+   **Cancel** and use the Tables tab.
+3. Click **Apply all**. The app runs the fixes one at a time, as you: descriptions, then primary keys, then
+   foreign keys. A fix that fails stays in the plan with its error. The others still run.
+
+Fixes can change only the documentation and the keys. If the score stays below 80 with no open fix, the Plan tab
+names the areas that hold it back. Data types and naming are fixed in the metric view: cast the columns and give
+the fields business names.
+
+The assessment runs for 5 tables in each request, and the page shows the progress. If the AI assessment of one
+table fails, the other tables keep theirs, and that table gets a warning. Click **Assess again**.
 
 ### 7.4 The Relationships tab
 
@@ -599,7 +618,24 @@ not compare them. The result says so.
 7. Type the expected value and the tolerance in percent, for example 0.5.
 8. Click **Save the tests**. The app makes a new version.
 
+**Suggest benchmarks.** A benchmark is an expected value test. It checks the metric view, and Genie uses it to
+measure its accuracy. To get suggestions:
+
+1. Open **Metric Designer**, **Tests**, and click **Suggest benchmarks**.
+2. The app runs plain SQL on the source tables, as you. It suggests each measure in total, and each measure for
+   the 3 largest values of up to 3 dimensions that are not dates. Window measures get no suggestion.
+3. Check the values. Clear the ones that you do not trust.
+4. Click **Add N benchmarks to the tests**. The app makes a new version. A version holds at most 20 tests.
+
+The expected values do not come from the metric view, so a benchmark does not get its answer from the view it
+tests. The values are from the time of the suggestion. On a table that still loads data, a total changes: edit
+the test and make the tolerance wider. The question of a benchmark is a fixed sentence, not AI text, so no value
+of the data goes to the model.
+
 ### 12.3 Validate
+
+If a source table is below a readiness score of 80 or is not certified, a warning shows above the button, with a
+link to the sources. The same warning shows on Promotion and Dashboard. It does not block the action.
 
 1. Click **Validate in sandbox**.
 2. Read the SQL. It makes the sandbox view.
@@ -757,8 +793,9 @@ benchmark, the accuracy of Genie is not known.
 | The space has instructions | A confirmed brief with glossary terms or rules. A warning for the goal only. | Intent & Context |
 | At least 3 sample questions | 3 key questions or more in the brief. | Intent & Context |
 | At least 3 example SQL queries | 3 tests or more with no expected value. | Tests |
-| At least 10 benchmarks | 10 tests or more with an expected value. | Tests, or **Use as a test** in the Genie panel |
+| At least 10 benchmarks | 10 tests or more with an expected value. | Tests: **Suggest benchmarks**, or **Use as a test** in the Genie panel |
 | Text dimensions use entity matching | The app can read the column types of the sandbox view. | The app adds it to the settings |
+| The source tables are Ready and certified | Each source table has a readiness score of 80 or more and the certified tag. A warning when the tables are Ready but not all certified. | Sources & Readiness |
 | The space has the settings of this design | The last update of the space used the settings of the latest validated version. | **Update the view and the space** |
 
 The app knows only the settings that it sent. It does not see changes that someone makes in Genie.

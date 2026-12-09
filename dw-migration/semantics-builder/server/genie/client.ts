@@ -1,4 +1,5 @@
 import { getExecutionContext, getWarehouseId, isInUserContext } from '@databricks/appkit';
+import { Time, TimeUnits } from '@databricks/sdk-experimental';
 import type { RunAsUser } from '../sql/runner';
 import { parseOneChat } from './onechat';
 import type { OneChatAnswer } from './onechat';
@@ -6,6 +7,10 @@ import type { GenieTable } from '../../shared/genie';
 
 /** Genie One answers stream; a longer one is cut here. */
 const MAX_STREAM_BYTES = 4 * 1024 * 1024;
+/** A REST call to Genie that takes longer than this is given up, so a hung connection cannot hold a request. */
+const REST_TIMEOUT_MS = 60_000;
+/** The longest wait for one Genie answer. The SDK default is 20 minutes. */
+const ANSWER_TIMEOUT = new Time(4, TimeUnits.minutes);
 
 export interface GenieAnswer {
   text: string;
@@ -78,6 +83,7 @@ async function rest<T>(method: string, path: string, what: string, body?: unknow
   const res = await fetch(new URL(path, await config.getHost()), {
     method,
     headers,
+    signal: AbortSignal.timeout(REST_TIMEOUT_MS),
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   if (!res.ok) {
@@ -128,7 +134,7 @@ export function genieDeps(runAsUser: RunAsUser): GenieDeps {
     ask: (spaceId, question) =>
       runAsUser(async () => {
         const waiter = await client().genie.startConversation({ space_id: spaceId, content: question });
-        const message = await waiter.wait();
+        const message = await waiter.wait({ timeout: ANSWER_TIMEOUT });
         const attachments = message.attachments ?? [];
         return {
           text: attachments
@@ -145,7 +151,7 @@ export function genieDeps(runAsUser: RunAsUser): GenieDeps {
           conversationId
             ? await genie.createMessage({ space_id: spaceId, conversation_id: conversationId, content: question })
             : await genie.startConversation({ space_id: spaceId, content: question })
-        ).wait();
+        ).wait({ timeout: ANSWER_TIMEOUT });
         if (message.error?.error) throw new Error(`Genie: ${message.error.error}`);
         const attachments = message.attachments ?? [];
         const query = attachments.find((a) => a.query?.query);
@@ -187,10 +193,11 @@ export function genieDeps(runAsUser: RunAsUser): GenieDeps {
         if (!res.contents) throw new Error('Genie One returned no answer.');
         const chunks: Buffer[] = [];
         let size = 0;
+        const deadline = Date.now() + ANSWER_TIMEOUT.toMillSeconds().value;
         for await (const chunk of res.contents) {
           chunks.push(Buffer.from(chunk));
           size += chunk.length;
-          if (size > MAX_STREAM_BYTES) break;
+          if (size > MAX_STREAM_BYTES || Date.now() > deadline) break;
         }
         return parseOneChat(Buffer.concat(chunks).toString('utf8'));
       }),

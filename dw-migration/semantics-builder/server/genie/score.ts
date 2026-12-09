@@ -1,4 +1,5 @@
 import type { SemanticBrief } from '../../shared/brief';
+import type { SourceTrust } from '../../shared/certify';
 import type { TestCase } from '../../shared/designer';
 import type { AgentCheck, AgentScore } from '../../shared/genie';
 import type { MetricView } from '../../shared/metricView';
@@ -15,6 +16,8 @@ export interface AgentInput {
   matched: string[] | null;
   /** The space exists, and whether it has the settings of the current design. */
   space: { current: boolean } | null;
+  /** The readiness and certification of the source tables. Absent: not checked. */
+  sources?: SourceTrust;
 }
 
 const share = (n: number, d: number) => (d ? n / d : 0);
@@ -118,6 +121,29 @@ export function scoreAgent(a: AgentInput): AgentScore {
       fix: null,
     },
   ];
+  if (a.sources) {
+    const { tables, notReady, uncertified } = a.sources;
+    const short = (names: string[]) => names.map((n) => n.split('.').pop()).join(', ');
+    checks.push({
+      id: 'sources',
+      label: 'The source tables are Ready and certified',
+      status: !tables || notReady.length ? 'fail' : uncertified?.length === 0 ? 'pass' : 'warn',
+      detail: !tables
+        ? 'The sub-project has no source tables.'
+        : notReady.length
+          ? `Below Ready: ${short(notReady)}. Genie answers from the descriptions and keys of these tables.`
+          : uncertified === null
+            ? 'The tables are Ready. The certification tags could not be read.'
+            : uncertified.length
+              ? `The tables are Ready. Not certified: ${short(uncertified)}.`
+              : `${plural(tables, 'table')} Ready and certified.`,
+      fix: notReady.length
+        ? { label: 'Open the sources', path: 'sources' }
+        : uncertified?.length
+          ? { label: 'Open the certification', path: 'sources?tab=certification' }
+          : null,
+    });
+  }
   const points = checks.reduce((n, c) => n + (c.status === 'pass' ? 1 : c.status === 'warn' ? 0.5 : 0), 0);
   const score = Math.round((100 * points) / checks.length);
   return { score, ready: score >= 80 && benchmarks > 0, checks };

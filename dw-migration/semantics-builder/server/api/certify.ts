@@ -2,18 +2,20 @@ import type { Application, Request } from 'express';
 import { z } from 'zod';
 import type { LakebasePool } from '@databricks/appkit';
 import { CERT_TAG } from '../../shared/certify';
-import type { CertificationView, CertSnapshot, CertTable, DataChecks } from '../../shared/certify';
+import type { CertificationView, CertSnapshot, CertTable, DataChecks, SourceTrust } from '../../shared/certify';
+import { READY_SCORE } from '../../shared/readiness';
 import type { ReadinessCheck } from '../../shared/readiness';
 import { requestReviewSchema } from '../../shared/review';
 import { inaccessibleChecks, quoteId, quoteName, sqlString } from '../readiness/profile';
 import type { TableProfile } from '../readiness/profile';
 import { dataChecks, historyQuery, lastWrite, qualityQuery } from '../readiness/quality';
-import { runStatement } from '../sql/runner';
+import { runStatement, TIMED_OUT } from '../sql/runner';
 import type { RunDeps } from '../sql/runner';
 import type { UcDeps } from '../uc/metadata';
 import { actorOf, handle, HttpError } from './http';
 import { projectRepo } from './projects';
 import { reviewRepo } from './review';
+import { readinessRepo } from './readiness';
 
 type Db = Pick<LakebasePool, 'query' | 'connect'>;
 const idParam = z.object({ id: z.uuid() });
@@ -59,6 +61,18 @@ export async function readStatus(tables: string[], actor: string, run: RunDeps):
   return out;
 }
 
+/** The sources that are not Ready or not certified, for the warnings on what is built on them. */
+export async function sourceTrust(db: Db, projectId: string, actor: string, run: RunDeps): Promise<SourceTrust> {
+  const { sources } = await readinessRepo(db).view(projectId);
+  const names = sources.map((s) => s.fullName);
+  const status = names.length ? await readStatus(names, actor, run).catch(() => null) : new Map<string, string>();
+  return {
+    tables: names.length,
+    notReady: sources.filter((s) => (s.report?.score ?? 0) < READY_SCORE).map((s) => s.fullName),
+    uncertified: status && names.filter((n) => status.get(n.toLowerCase()) !== 'certified'),
+  };
+}
+
 const sameTables = (a: string[], b: string[]) =>
   a.length === b.length && [...a].sort().join('|').toLowerCase() === [...b].sort().join('|').toLowerCase();
 
@@ -88,7 +102,11 @@ export function registerCertifyRoutes(
        WHERE s.project_id = $1 ORDER BY s.full_name`,
       [project.id]
     );
-    return { actor, project, rows };
+    // The stored score is from the assessment. The live one counts the fixes applied since.
+    const live = new Map(
+      (await readinessRepo(db).view(project.id)).sources.map((s) => [s.sourceId, s.report?.score ?? null])
+    );
+    return { actor, project, rows: rows.map((r) => ({ ...r, score: live.get(r.id) ?? r.score })) };
   }
 
   async function view(req: Request): Promise<CertificationView> {
@@ -140,6 +158,15 @@ export function registerCertifyRoutes(
   }
 
   app.get(
+    '/api/projects/:id/sources/trust',
+    handle(async (req) => {
+      const actor = actorOf(req);
+      const project = await projects.get(actor, idParam.parse(req.params).id);
+      return sourceTrust(db, project.id, actor, runFor(req));
+    })
+  );
+
+  app.get(
     '/api/projects/:id/certification',
     handle((req) => view(req))
   );
@@ -161,7 +188,16 @@ export function registerCertifyRoutes(
             const last = await runStatement(historyQuery(p), ctx, run).then(lastWrite, () => undefined);
             return { id: r.id, checks: dataChecks(p, counts, last) };
           } catch (err) {
-            return { id: r.id, checks: inaccessibleChecks((err as Error).message) };
+            const message = (err as Error).message;
+            if (message !== TIMED_OUT) return { id: r.id, checks: inaccessibleChecks(message) };
+            const slow: ReadinessCheck = {
+              id: 'data_scan',
+              label: 'The data checks ran',
+              status: 'warn',
+              detail:
+                'The scan took more than 50 seconds and was canceled. Use a larger SQL warehouse, then run the checks again.',
+            };
+            return { id: r.id, checks: [slow] };
           }
         })
       );

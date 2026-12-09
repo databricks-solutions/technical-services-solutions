@@ -56,6 +56,18 @@ describe('runStatement', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it('reports a DDL that ran as run, even when the audit write after it fails', async () => {
+    let writes = 0;
+    const { d, execute } = deps({
+      audit: () => (++writes === 2 ? Promise.reject(new Error('db down')) : Promise.resolve()),
+    });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await expect(runStatement(DDL, { ...ctx, approved: true }, d)).resolves.toMatchObject({ rows: [['1']] });
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalled();
+    log.mockRestore();
+  });
+
   it('audits statements that fail the allowlist', async () => {
     const { d, audits } = deps();
     await expect(runStatement('DROP TABLE a.b.c', { ...ctx, approved: true }, d)).rejects.toThrow(StatementRejected);

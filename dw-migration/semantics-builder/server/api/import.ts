@@ -200,25 +200,31 @@ export function registerImportRoutes(
           .map((f) => `Not converted from ${tool}: ${f.name}. ${f.note} Source: ${f.source}`.slice(0, 1000)),
       };
       const sub = await projects.create(actor, { name: body.subProject }, parent.id);
-      await db.query(
-        `INSERT INTO gsb.source (project_id, full_name, added_by) SELECT $1, unnest($2::text[]), $3
-         ON CONFLICT (project_id, full_name) DO NOTHING`,
-        [sub.id, preview.sources, actor]
-      );
-      await projects.addDraft(
-        actor,
-        sub.id,
-        { brief, summary: result.explanations.summary },
-        { imported: body.fileName }
-      );
-      await designs.add(actor, sub.id, {
-        name: imported.name,
-        yaml: preview.yaml,
-        explanations: result.explanations,
-        tests: imported.tests,
-        issues: imported.issues,
-        origin: 'imported',
-      });
+      try {
+        await db.query(
+          `INSERT INTO gsb.source (project_id, full_name, added_by) SELECT $1, unnest($2::text[]), $3
+           ON CONFLICT (project_id, full_name) DO NOTHING`,
+          [sub.id, preview.sources, actor]
+        );
+        await projects.addDraft(
+          actor,
+          sub.id,
+          { brief, summary: result.explanations.summary },
+          { imported: body.fileName }
+        );
+        await designs.add(actor, sub.id, {
+          name: imported.name,
+          yaml: preview.yaml,
+          explanations: result.explanations,
+          tests: imported.tests,
+          issues: imported.issues,
+          origin: 'imported',
+        });
+      } catch (err) {
+        // A half-made sub-project has no design and blocks its name. Its rows go with it.
+        await db.query('DELETE FROM gsb.project WHERE id = $1', [sub.id]).catch(() => undefined);
+        throw err;
+      }
       await db.query(
         `INSERT INTO gsb.audit_log (actor, action, project_id, target, outcome, detail)
          VALUES ($1, 'import_legacy_model', $2, $3, 'succeeded', $4)`,

@@ -1,3 +1,4 @@
+import { SourceTrustWarning } from './SourceTrustWarning';
 import { useState } from 'react';
 import {
   Alert,
@@ -55,6 +56,7 @@ export function PromotePanel({ projectId, onPromoted }: { projectId: string; onP
     <DataState status={data.status} message={data.error} onRetry={data.reload}>
       {v && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 960 }}>
+          <SourceTrustWarning projectId={projectId} />
           <Typography.Text color="secondary">
             Promote puts the latest validated version in Unity Catalog, where dashboards, Genie and SQL users find it.
             It creates or replaces the view, as you. To roll back, restore an older version in Metric Designer, History,

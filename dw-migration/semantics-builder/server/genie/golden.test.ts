@@ -8,6 +8,7 @@ const sub: SubFacts = {
   view: 'c.s.v',
   version: 2,
   tables: 5,
+  ready: 5,
   certified: 5,
   approved: true,
   run: { correct: 5, questions: 5, at: '2026-11-11T00:00:00Z' },
@@ -20,6 +21,7 @@ describe('golden', () => {
 
   it('fails on one table not certified, no approval, low accuracy, or an old agent', () => {
     expect(golden({ exists: true, current: true }, [{ ...sub, certified: 4 }]).golden).toBe(false);
+    expect(golden({ exists: true, current: true }, [{ ...sub, ready: 4 }]).golden).toBe(false);
     expect(golden({ exists: true, current: true }, [{ ...sub, approved: false }]).golden).toBe(false);
     const low = golden({ exists: true, current: true }, [{ ...sub, run: { ...sub.run!, correct: 4 } }]);
     expect(low.golden).toBe(false);

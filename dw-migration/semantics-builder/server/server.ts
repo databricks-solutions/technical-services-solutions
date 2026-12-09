@@ -44,6 +44,11 @@ createApp({
     for (const s of skipped) console.warn(`Skipped pattern ${s}`);
 
     const pool = appkit.lakebase.pool;
+    // Stress runs are jobs of this process (the app has one instance), so a run still active at startup is dead.
+    await pool.query(
+      `UPDATE gsb.stress_run SET status = 'failed', error = 'The app restarted during the run.', finished_at = now()
+       WHERE status IN ('running', 'refreshing', 'stopping')`
+    );
     const asUser =
       (req: Request) =>
       <R>(fn: () => Promise<R>) =>

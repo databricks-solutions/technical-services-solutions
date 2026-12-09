@@ -1,5 +1,8 @@
 export type CheckStatus = 'pass' | 'warn' | 'fail';
 
+/** A readiness score from here up is Ready. */
+export const READY_SCORE = 80;
+
 export interface ReadinessCheck {
   id: string;
   label: string;
@@ -124,7 +127,8 @@ export interface Recommendation {
 }
 
 export interface ReadinessView {
-  score: { score: number; areas: AreaScore[] } | null;
+  /** potential: the score once every open fix runs. */
+  score: { score: number; areas: AreaScore[]; potential: number } | null;
   ontology: Ontology;
   sources: SourceReadiness[];
   recommendations: Recommendation[];

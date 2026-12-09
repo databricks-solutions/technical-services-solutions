@@ -219,6 +219,99 @@ describe.skipIf(!url)('projectRepo on Postgres', () => {
     expect(view.recommendations.map((r) => r.status).sort()).toEqual(['applied', 'proposed']);
   });
 
+  it('assesses a part of the sources, extends the plan, patches comments and frees a stuck fix', async () => {
+    const p = await repo.create('a@x.com', { name: 'Readiness parts' });
+    await repo.addDraft('a@x.com', p.id, output, {});
+    await repo.confirm('a@x.com', p.id, 1);
+    const [customer, orders] = (await readiness.view(p.id)).sources;
+    const result = (s: typeof customer, columns: string[]) => ({
+      sourceId: s.sourceId,
+      role: 'fact' as const,
+      checks: [],
+      model: 'm',
+      assessment: null,
+      profile: {
+        fullName: s.fullName,
+        comment: '',
+        columns: ['id', 'name'].map((name) => ({ name, type: 'string', comment: '' })),
+        primaryKey: [],
+        foreignKeys: [],
+      },
+      score: 1,
+      recommendations: [
+        {
+          kind: 'column_comments' as const,
+          title: `Describe ${columns.join()}`,
+          rationale: 'Why',
+          statements: columns.map((c) => `COMMENT ON COLUMN a.b.c.${c} IS 'x'`),
+          effect: { columns },
+        },
+      ],
+    });
+    const open = async () => (await readiness.view(p.id)).recommendations.map((r) => `${r.sourceName}:${r.title}`);
+    await readiness.saveAssessment('a@x.com', p.id, [result(customer, ['id']), result(orders, ['id'])]);
+
+    // Only the fixes of the assessed source are replaced.
+    await readiness.saveAssessment('a@x.com', p.id, [result(orders, ['name'])]);
+    expect((await open()).sort()).toEqual([`${customer.fullName}:Describe id`, `${orders.fullName}:Describe name`]);
+
+    // extend adds to the open fixes, and the score with all of them counts both.
+    await readiness.saveAssessment('a@x.com', p.id, [result(orders, ['id'])], true);
+    expect(await open()).toHaveLength(3);
+    expect((await readiness.openEffects(p.id)).map((e) => e.effect.columns?.join()).sort()).toEqual([
+      'id',
+      'id',
+      'name',
+    ]);
+    const { score } = await readiness.view(p.id);
+    expect(score!.potential).toBeGreaterThan(score!.score);
+
+    // Two comments saved at the same time both stay in the stored profile.
+    await Promise.all([
+      readiness.patchComment(customer.sourceId, 'id', 'The key.'),
+      readiness.patchComment(customer.sourceId, 'name', "The customer's name."),
+      readiness.patchComment(customer.sourceId, null, 'One row per customer.'),
+    ]);
+    const stored = await pool.query<{ profile: { comment: string; columns: { name: string; comment: string }[] } }>(
+      'SELECT profile FROM gsb.readiness_report WHERE source_id = $1 ORDER BY created_at DESC LIMIT 1',
+      [customer.sourceId]
+    );
+    expect(stored.rows[0].profile).toMatchObject({
+      comment: 'One row per customer.',
+      columns: [
+        { name: 'id', comment: 'The key.' },
+        { name: 'name', comment: "The customer's name." },
+      ],
+    });
+
+    // A fix that stayed approved (a restart during the run) opens again as failed. A fresh one does not.
+    const [stuck, fresh] = (await readiness.view(p.id)).recommendations;
+    await readiness.claim('a@x.com', p.id, stuck.id, stuck.statements);
+    await readiness.claim('a@x.com', p.id, fresh.id, fresh.statements);
+    await pool.query(`UPDATE gsb.recommendation SET decided_at = now() - interval '31 minutes' WHERE id = $1`, [
+      stuck.id,
+    ]);
+    const after = (await readiness.view(p.id)).recommendations;
+    expect(after.find((r) => r.id === stuck.id)).toMatchObject({ status: 'failed' });
+    expect(after.find((r) => r.id === stuck.id)?.error).toMatch(/app stopped/);
+    expect(after.find((r) => r.id === fresh.id)?.status).toBe('approved');
+    await readiness.claim('a@x.com', p.id, stuck.id, stuck.statements);
+  });
+
+  it('deletes a half-made sub-project with its rows, as a failed import does', async () => {
+    const parent = await repo.create('a@x.com', { name: 'Import parent' });
+    const sub = await repo.create('a@x.com', { name: 'Imported' }, parent.id);
+    await pool.query("INSERT INTO gsb.source (project_id, full_name, added_by) VALUES ($1, 'a.b.c', 'a@x.com')", [
+      sub.id,
+    ]);
+    await repo.addDraft('a@x.com', sub.id, output, { imported: 'model.twb' });
+    await pool.query('DELETE FROM gsb.project WHERE id = $1', [sub.id]);
+    const left = await pool.query('SELECT 1 FROM gsb.source WHERE project_id = $1', [sub.id]);
+    expect(left.rowCount).toBe(0);
+    // The name is free again.
+    await repo.create('a@x.com', { name: 'Imported' }, parent.id);
+  });
+
   it('versions metric view drafts and rejects a save on a stale base', async () => {
     const p = await repo.create('dana@example.com', { name: 'Design' });
     const draft: NewDraft = {

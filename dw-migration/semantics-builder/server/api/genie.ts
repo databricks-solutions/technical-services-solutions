@@ -31,6 +31,7 @@ import type { RunDeps } from '../sql/runner';
 import type { UcDeps } from '../uc/metadata';
 import { actorOf, handle, HttpError } from './http';
 import { designerRepo } from './designer';
+import { sourceTrust } from './certify';
 import { projectRepo } from './projects';
 
 type Db = Pick<LakebasePool, 'query' | 'connect'>;
@@ -183,6 +184,7 @@ export function registerGenieRoutes(
         brief,
         tests: ctx.draft.tests,
         matched: text,
+        sources: await sourceTrust(db, ctx.project.id, ctx.actor, runFor(req)),
         space: ctx.space
           ? { current: ctx.space.view_name === ctx.sandboxView && ctx.space.config_hash === hashOf(config) }
           : null,
@@ -226,19 +228,26 @@ export function registerGenieRoutes(
           (brief?.brief.businessGoal ?? '').slice(0, 1000),
           config
         );
+        try {
+          await db.query(
+            `WITH up AS (
+               INSERT INTO gsb.genie_space (project_id, space_id, view_name, created_by, config_hash)
+               VALUES ($1, $2, $3, $4, $5)
+               ON CONFLICT (project_id) DO UPDATE
+               SET space_id = $2, view_name = $3, created_by = $4, config_hash = $5, created_at = now()
+               RETURNING project_id
+             )
+             INSERT INTO gsb.audit_log (actor, action, project_id, target, outcome)
+             SELECT $4, 'create_genie_space', project_id, $2, 'succeeded' FROM up`,
+            [ctx.project.id, spaceId, ctx.sandboxView, ctx.actor, hashOf(config)]
+          );
+        } catch (err) {
+          // The app does not know the new space, so it must not stay in the workspace.
+          await genie.trashSpace(spaceId).catch(() => undefined);
+          throw err;
+        }
+        // The old space goes only once the app points at the new one.
         if (ctx.space) await genie.trashSpace(ctx.space.space_id).catch(() => undefined);
-        await db.query(
-          `WITH up AS (
-             INSERT INTO gsb.genie_space (project_id, space_id, view_name, created_by, config_hash)
-             VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (project_id) DO UPDATE
-             SET space_id = $2, view_name = $3, created_by = $4, config_hash = $5, created_at = now()
-             RETURNING project_id
-           )
-           INSERT INTO gsb.audit_log (actor, action, project_id, target, outcome)
-           SELECT $4, 'create_genie_space', project_id, $2, 'succeeded' FROM up`,
-          [ctx.project.id, spaceId, ctx.sandboxView, ctx.actor, hashOf(config)]
-        );
       }
       return view(req);
     })
@@ -429,14 +438,19 @@ export function registerGenieRoutes(
       } catch (err) {
         done = { status: 'failed', error: (err as Error).message.slice(0, 500) };
       }
-      const results =
-        done.status === 'done'
-          ? (await genie.evalResults(run.space_id, run.eval_run_id)).map((r) => ({
-              question: r.question,
-              assessment: r.assessment,
-              resultId: r.resultId,
-            }))
-          : [];
+      let results: { question: string; assessment: string; resultId: string }[] = [];
+      if (done.status === 'done')
+        try {
+          results = (await genie.evalResults(run.space_id, run.eval_run_id)).map((r) => ({
+            question: r.question,
+            assessment: r.assessment,
+            resultId: r.resultId,
+          }));
+        } catch (err) {
+          // The run is done but its results cannot be read yet: the next poll tries again, until the timeout.
+          if (Date.now() - run.created_at.getTime() < RUN_TIMEOUT_MS) continue;
+          done = { status: 'failed', error: (err as Error).message.slice(0, 500) };
+        }
       const updated = await db.query(
         `UPDATE gsb.genie_eval SET status = $2, num_questions = $3, num_correct = $4, num_needs_review = $5,
            results = $6, error = $7, finished_at = now()
@@ -635,10 +649,12 @@ export function registerGenieRoutes(
       if (config !== trial)
         throw new HttpError(409, 'The settings changed since you examined them. Examine them again.');
       const genie = genieFor(req);
-      await db.query(
-        `UPDATE gsb.genie_tuning SET status = 'trying', before_correct = $2, num_questions = $3 WHERE id = $1`,
+      const claimed = await db.query(
+        `UPDATE gsb.genie_tuning SET status = 'trying', before_correct = $2, num_questions = $3
+         WHERE id = $1 AND status = 'proposed' RETURNING id`,
         [tuningId, base.num_correct, base.num_questions]
       );
+      if (!claimed.rowCount) throw new HttpError(409, 'This change is not open any more.');
       try {
         await genie.updateSpace(ctx.space.space_id, trial);
         await db.query('UPDATE gsb.genie_space SET config_hash = $2 WHERE project_id = $1', [

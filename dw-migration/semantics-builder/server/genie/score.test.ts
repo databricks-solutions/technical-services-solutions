@@ -61,6 +61,22 @@ describe('scoreAgent', () => {
     expect(s.ready).toBe(false);
   });
 
+  it('checks that the sources are Ready and certified, when given', () => {
+    const base = { view, brief, tests: [], matched: [], space: { current: true } };
+    const of = (sources: { tables: number; notReady: string[]; uncertified: string[] | null }) =>
+      scoreAgent({ ...base, sources }).checks.find((c) => c.id === 'sources');
+    expect(scoreAgent(base).checks.some((c) => c.id === 'sources')).toBe(false);
+    expect(of({ tables: 2, notReady: [], uncertified: [] })?.status).toBe('pass');
+    expect(of({ tables: 2, notReady: [], uncertified: ['c.s.orders'] })).toMatchObject({
+      status: 'warn',
+      fix: { path: 'sources?tab=certification' },
+    });
+    expect(of({ tables: 2, notReady: ['c.s.orders'], uncertified: null })).toMatchObject({
+      status: 'fail',
+      fix: { path: 'sources' },
+    });
+  });
+
   it('fails a design with no brief and no space', () => {
     const s = scoreAgent({ view: null, brief: null, tests: [], matched: null, space: null });
     expect(statusOf(s).instructions).toBe('fail');

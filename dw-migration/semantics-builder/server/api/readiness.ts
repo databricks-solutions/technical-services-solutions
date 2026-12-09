@@ -81,6 +81,23 @@ export interface SourceResult {
 }
 
 export const MAX_SOURCES = 25;
+/** Model calls of one assessment that run at the same time. */
+const ASSESS_CONCURRENCY = 8;
+
+/** Runs fn over the items, at most limit at a time, and keeps their order. */
+export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) {
+        const i = next++;
+        out[i] = await fn(items[i]);
+      }
+    })
+  );
+  return out;
+}
 
 // Stored briefs are typed but not re-validated, so older rows may lack a list.
 const briefItems = (brief: SemanticBrief | null) =>
@@ -114,6 +131,10 @@ export function buildView(
   const stale = sources.some((s) => s.assessment && s.assessment.briefVersion !== confirmed?.version);
   const coverage = confirmed ? { covered: items.length - missing.length, total: items.length, missing, stale } : null;
   const base = all.length ? projectScore(all, coverage) : null;
+  const open = recs.filter((r) => isOpen(r.status) && r.effect && r.full_name);
+  const projected = all.map((p) =>
+    open.filter((r) => r.full_name === p.fullName).reduce((x, r) => applyEffect(x, r.effect!), p)
+  );
 
   const gain = (r: RecRow) => {
     const p = r.full_name ? profiles.get(r.full_name) : undefined;
@@ -146,7 +167,7 @@ export function buildView(
   const linked = new Set(links.flatMap((l) => [l.from, l.to]));
 
   return {
-    score: base,
+    score: base && { ...base, potential: projectScore(projected, coverage).score },
     ontology: {
       entities: sources.map((s) => {
         const p = profiles.get(s.full_name);
@@ -200,6 +221,13 @@ export function buildView(
 export function readinessRepo(db: Db) {
   return {
     async view(projectId: string): Promise<ReadinessView> {
+      // A fix still approved after this long lost its request (a restart, or a failed status write).
+      await db.query(
+        `UPDATE gsb.recommendation
+         SET status = 'failed', error = 'The app stopped while this fix ran. Assess again to see what was applied.'
+         WHERE project_id = $1 AND status = 'approved' AND decided_at < now() - interval '30 minutes'`,
+        [projectId]
+      );
       const [sources, recs, brief] = await Promise.all([
         db.query<SourceRow>(
           `SELECT s.id, s.full_name, s.role, r.id AS report_id, r.score, r.checks, r.assessment, r.profile, r.created_at
@@ -227,15 +255,21 @@ export function readinessRepo(db: Db) {
       return buildView(sources.rows, recs.rows, brief.rows[0] ?? null);
     },
 
-    /** Replaces open fixes with the new assessment. Applied and rejected fixes stay as history. */
-    async saveAssessment(actor: string, projectId: string, results: SourceResult[]): Promise<void> {
+    /**
+     * Replaces open fixes with the new assessment. Applied and rejected fixes stay as history.
+     * extend keeps the open fixes: the results hold only the fixes for what they leave open.
+     */
+    async saveAssessment(actor: string, projectId: string, results: SourceResult[], extend = false): Promise<void> {
       const client = await db.connect();
       try {
         await client.query('BEGIN');
-        await client.query(
-          `DELETE FROM gsb.recommendation WHERE project_id = $1 AND status IN ('proposed', 'failed')`,
-          [projectId]
-        );
+        // Only the fixes of the assessed sources: an assessment can cover a part of the sources.
+        if (!extend)
+          await client.query(
+            `DELETE FROM gsb.recommendation
+             WHERE project_id = $1 AND status IN ('proposed', 'failed') AND source_id = ANY($2::uuid[])`,
+            [projectId, results.map((r) => r.sourceId)]
+          );
         let count = 0;
         for (const r of results) {
           const { rows } = await client.query<{ id: string }>(
@@ -353,20 +387,38 @@ export function readinessRepo(db: Db) {
         );
     },
 
-    /** Writes a comment into the stored profile of the latest report, so the score moves before the next assessment. */
+    /**
+     * Writes a comment into the stored profile of the latest report, so the score moves before the next assessment.
+     * One statement, so two comments saved at the same time both stay.
+     */
     async patchComment(sourceId: string, column: string | null, text: string) {
-      const { rows } = await db.query<{ id: string; profile: TableProfile | null }>(
-        'SELECT id, profile FROM gsb.readiness_report WHERE source_id = $1 ORDER BY created_at DESC LIMIT 1',
-        [sourceId]
+      const latest = `id = (SELECT id FROM gsb.readiness_report WHERE source_id = $1 ORDER BY created_at DESC LIMIT 1)
+                      AND profile IS NOT NULL`;
+      if (column === null)
+        await db.query(
+          `UPDATE gsb.readiness_report SET profile = jsonb_set(profile, '{comment}', to_jsonb($2::text)) WHERE ${latest}`,
+          [sourceId, text]
+        );
+      else
+        await db.query(
+          `UPDATE gsb.readiness_report SET profile = jsonb_set(profile, '{columns}', (
+             SELECT COALESCE(jsonb_agg(
+               CASE WHEN c->>'name' = $2 THEN jsonb_set(c, '{comment}', to_jsonb($3::text)) ELSE c END ORDER BY i
+             ), '[]'::jsonb)
+             FROM jsonb_array_elements(profile->'columns') WITH ORDINALITY AS t(c, i)
+           )) WHERE ${latest}`,
+          [sourceId, column, text]
+        );
+    },
+
+    /** What the open fixes change, by table, to assess only what they leave open. */
+    async openEffects(projectId: string): Promise<{ full_name: string; effect: FixEffect }[]> {
+      const { rows } = await db.query<{ full_name: string; effect: FixEffect }>(
+        `SELECT s.full_name, r.effect FROM gsb.recommendation r JOIN gsb.source s ON s.id = r.source_id
+         WHERE r.project_id = $1 AND r.status IN ('proposed', 'failed') AND r.effect IS NOT NULL`,
+        [projectId]
       );
-      const r = rows[0];
-      if (!r?.profile) return;
-      const p = r.profile;
-      const next: TableProfile =
-        column === null
-          ? { ...p, comment: text }
-          : { ...p, columns: p.columns.map((c) => (c.name === column ? { ...c, comment: text } : c)) };
-      await db.query('UPDATE gsb.readiness_report SET profile = $2 WHERE id = $1', [r.id, JSON.stringify(next)]);
+      return rows;
     },
 
     async finish(id: string, status: 'applied' | 'failed', error: string | null): Promise<void> {
@@ -457,6 +509,11 @@ const commentBody = z.object({
   /** Return the statement without running it. */
   preview: z.boolean().optional(),
 });
+const runBody = z.object({
+  extend: z.boolean().optional(),
+  /** Assess only these sources. The client sends a few at a time, so no request runs for long. */
+  sources: z.array(z.uuid()).min(1).max(MAX_SOURCES).optional(),
+});
 const dismissBody = z.object({ index: z.number().int().min(0).max(199) });
 const checkBody = z.object({ tables: z.array(z.string().trim().regex(UC_TABLE_NAME)).min(1).max(MAX_SOURCES) });
 const addBody = z.object({ tables: z.array(z.string().trim().regex(UC_TABLE_NAME)).min(1).max(MAX_SOURCES) });
@@ -505,14 +562,36 @@ export function registerReadinessRoutes(
       if (!sources.length) throw new HttpError(409, 'Add the tables to model first.');
       if (sources.length > MAX_SOURCES) throw new HttpError(400, `Assess at most ${MAX_SOURCES} sources at a time.`);
 
+      // extend: keep the open fixes and ask only for what they leave open, to bring the plan closer to Ready.
+      const { extend = false, sources: only } = runBody.parse(req.body ?? {});
       const described = await describeSources(sources, ucFor(req));
       const profiles = described.flatMap((d) => (d.profile ? [d.profile] : []));
       const definitions = columnDefinitions(await loadDictionary(db, project.id), profiles);
+      const effects = extend ? await repo.openEffects(project.id) : [];
+      // The table as it will be once the open fixes run. The model and the SQL builder see this one.
+      const planned = new Map(
+        profiles.map((p) => [
+          p,
+          effects.filter((e) => e.full_name === p.fullName).reduce((x, e) => applyEffect(x, e.effect), p),
+        ])
+      );
+      const allPlanned = [...planned.values()];
+      const hasGap = (p: TableProfile) =>
+        tableAreas(p, allPlanned).some((a) => (a.id === 'documentation' || a.id === 'keys') && a.score < 100);
+      const todo = described.filter(
+        (d) =>
+          (!only || only.includes(d.source.sourceId)) && (!extend || (d.profile && hasGap(planned.get(d.profile)!)))
+      );
+      if (!todo.length) return repo.view(project.id);
 
       const items = briefItems(brief?.brief ?? null);
       const llm = llmFor(req);
-      const results = await Promise.all(
-        described.map(async ({ source, profile, error }): Promise<SourceResult> => {
+      let assessed = 0;
+      let failure: Error | undefined;
+      const results = await mapLimit(
+        todo,
+        ASSESS_CONCURRENCY,
+        async ({ source, profile, error }): Promise<SourceResult> => {
           if (!profile) {
             return {
               sourceId: source.sourceId,
@@ -526,12 +605,37 @@ export function registerReadinessRoutes(
             };
           }
           const checks = checksFor(profile);
-          const others = profiles.filter((p) => p !== profile);
-          const out = await callTool(
-            assessSourcePrompt,
-            assessSourceRequest(brief?.brief ?? null, profile, checks, others),
-            llm
-          );
+          const target = planned.get(profile)!;
+          const others = allPlanned.filter((p) => p !== target);
+          const score = tableScore(tableAreas(profile, profiles));
+          let out;
+          try {
+            out = await callTool(
+              assessSourcePrompt,
+              assessSourceRequest(brief?.brief ?? null, target, checksFor(target), others),
+              llm
+            );
+          } catch (err) {
+            // One table must not lose the assessment of the others.
+            failure ??= err as Error;
+            const ai: ReadinessCheck = {
+              id: 'ai_assessment',
+              label: 'The AI assessed the table',
+              status: 'warn',
+              detail: 'The AI assessment of this table failed. Assess again.',
+            };
+            return {
+              sourceId: source.sourceId,
+              role: source.role,
+              checks: [...checks, ai],
+              assessment: null,
+              profile,
+              score,
+              model: null,
+              recommendations: [],
+            };
+          }
+          assessed++;
           const byName = new Map<string, TableProfile>(others.map((o) => [o.fullName.toLowerCase(), o]));
           return {
             sourceId: source.sourceId,
@@ -547,18 +651,14 @@ export function registerReadinessRoutes(
               findings: out.findings,
             },
             profile,
-            score: tableScore(tableAreas(profile, profiles)),
+            score,
             model: llm.endpoint ?? null,
-            recommendations: buildRecommendations(
-              profile,
-              out,
-              byName,
-              definitions.get(profile.fullName.toLowerCase())
-            ),
+            recommendations: buildRecommendations(target, out, byName, definitions.get(profile.fullName.toLowerCase())),
           };
-        })
+        }
       );
-      await repo.saveAssessment(actor, project.id, results);
+      if (failure && !assessed) throw failure;
+      await repo.saveAssessment(actor, project.id, results, extend);
       return repo.view(project.id);
     })
   );

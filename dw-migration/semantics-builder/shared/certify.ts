@@ -4,6 +4,15 @@ import type { Review } from './review';
 /** The Unity Catalog governed tag the app sets on certified tables. */
 export const CERT_TAG = 'system.certification_status';
 
+/** Which sources of a sub-project the tools on top of them should not trust yet. */
+export interface SourceTrust {
+  tables: number;
+  /** Tables with a readiness score below Ready, or not assessed. */
+  notReady: string[];
+  /** Tables without the certified tag. null when the tags could not be read. */
+  uncertified: string[] | null;
+}
+
 export interface DataChecks {
   checks: ReadinessCheck[];
   checkedAt: string;

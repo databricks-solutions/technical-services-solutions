@@ -76,7 +76,7 @@ export const accessCommand = (spaceId: string, principals: Principal[]) =>
 export const ACCURACY_TARGET = 85;
 
 export interface Gate {
-  id: 'certified' | 'approved' | 'promoted' | 'accuracy' | 'agent';
+  id: 'ready' | 'certified' | 'approved' | 'promoted' | 'accuracy' | 'agent';
   label: string;
   pass: boolean;
   detail: string;

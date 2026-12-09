@@ -11,7 +11,7 @@ import { golden } from '../genie/golden';
 import type { SubFacts } from '../genie/golden';
 import { agentConfig } from '../genie/space';
 import type { RunDeps } from '../sql/runner';
-import { readStatus } from './certify';
+import { sourceTrust } from './certify';
 import type { AgentPart } from '../genie/space';
 import type { UcDeps } from '../uc/metadata';
 import { designerRepo } from './designer';
@@ -167,11 +167,17 @@ export function registerAgentRoutes(
           (ctx.project.description ?? '').slice(0, 1000),
           config
         );
-        await db.query(
-          `INSERT INTO gsb.genie_agent (project_id, space_id, sub_projects, config_hash, created_by)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [ctx.project.id, spaceId, subProjects, hashOf(config), ctx.actor]
-        );
+        try {
+          await db.query(
+            `INSERT INTO gsb.genie_agent (project_id, space_id, sub_projects, config_hash, created_by)
+             VALUES ($1, $2, $3, $4, $5)`,
+            [ctx.project.id, spaceId, subProjects, hashOf(config), ctx.actor]
+          );
+        } catch (err) {
+          // A second create at the same time, or a failed write: the space the app does not know must not stay.
+          await genie.trashSpace(spaceId).catch(() => undefined);
+          throw err;
+        }
         await audit(ctx.actor, 'create_genie_agent', ctx.project.id, spaceId, { views });
       }
       return view(req);
@@ -205,8 +211,8 @@ export function registerAgentRoutes(
         ctx.candidates
           .filter((c) => ids.includes(c.projectId))
           .map(async (c) => {
-            const [tables, approved, last] = await Promise.all([
-              db.query<{ full_name: string }>('SELECT full_name FROM gsb.source WHERE project_id = $1', [c.projectId]),
+            const [trust, approved, last] = await Promise.all([
+              sourceTrust(db, c.projectId, ctx.actor, run),
               db.query<{ ok: boolean }>(
                 `SELECT EXISTS (SELECT 1 FROM gsb.review WHERE project_id = $1 AND kind = 'view' AND version = $2
                    AND status = 'approved') AS ok`,
@@ -218,18 +224,15 @@ export function registerAgentRoutes(
                 [c.projectId, c.version]
               ),
             ]);
-            const names = tables.rows.map((t) => t.full_name);
-            const status = names.length
-              ? await readStatus(names, ctx.actor, run).catch(() => new Map<string, string>())
-              : new Map<string, string>();
             const r = last.rows[0];
             return {
               projectId: c.projectId,
               name: c.name,
               view: c.view,
               version: c.version,
-              tables: names.length,
-              certified: names.filter((n) => status.get(n.toLowerCase()) === 'certified').length,
+              tables: trust.tables,
+              ready: trust.tables - trust.notReady.length,
+              certified: trust.uncertified ? trust.tables - trust.uncertified.length : 0,
               approved: approved.rows[0]?.ok ?? false,
               run: r ? { correct: r.num_correct, questions: r.num_questions, at: r.finished_at.toISOString() } : null,
             };

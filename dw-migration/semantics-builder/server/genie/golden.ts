@@ -1,4 +1,5 @@
 import { ACCURACY_TARGET } from '../../shared/agent';
+import { READY_SCORE } from '../../shared/readiness';
 import type { Gate, GoldenView } from '../../shared/agent';
 
 export interface SubFacts {
@@ -7,6 +8,8 @@ export interface SubFacts {
   view: string;
   version: number;
   tables: number;
+  /** Tables with a readiness score of Ready. */
+  ready: number;
   certified: number;
   /** The promoted version has an approved review. */
   approved: boolean;
@@ -19,6 +22,13 @@ const pct = (c: number, n: number) => (n ? Math.round((100 * c) / n) : 0);
 export function subGates(s: SubFacts): Gate[] {
   const accuracy = s.run ? pct(s.run.correct, s.run.questions) : 0;
   return [
+    {
+      id: 'ready',
+      label: 'The tables are Ready',
+      pass: s.tables > 0 && s.ready === s.tables,
+      detail: `${s.ready} of ${s.tables} tables have a readiness score of ${READY_SCORE} or more.`,
+      fix: 'sources',
+    },
     {
       id: 'certified',
       label: 'The tables are certified',

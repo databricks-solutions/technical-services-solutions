@@ -10,6 +10,7 @@ import { reconcileBody } from '../../shared/reconcile';
 import type { ReconcileResult } from '../../shared/reconcile';
 import { fieldChanges } from '../designer/impact';
 import { compareReconcile, reconcileQuery } from '../designer/reconcile';
+import { benchmarkPlan, benchmarkTests } from '../designer/benchmarks';
 import type {
   DesignDraft,
   DesignerView,
@@ -525,6 +526,38 @@ export function registerDesignerRoutes(
         );
       }
       return { sandboxView: validation.sandboxView, sql, ...compareReconcile(body, rows) };
+    })
+  );
+
+  /**
+   * Benchmarks to add to the tests: each measure in total and for the top values of a few dimensions. The expected
+   * values come from plain SQL on the source tables, run as the user. They go back to the user only; a benchmark is
+   * stored when the user adds it to the tests.
+   */
+  app.post(
+    '/api/projects/:id/designs/:version/benchmarks',
+    handle(async (req): Promise<{ suggestions: TestCase[] }> => {
+      const actor = actorOf(req);
+      const { id, version } = versionParam.parse(req.params);
+      const project = await projects.get(actor, id);
+      const { draft } = await repo.view(project.id, version);
+      const view = draft && validateMetricView(draft.yaml).view;
+      if (!draft || !view) throw new HttpError(409, 'Fix the errors in the YAML first.');
+      const plan = benchmarkPlan(view);
+      if (!plan) throw new HttpError(409, 'No measure of this view has plain SQL to take an expected value from.');
+      const run = (sql: string) =>
+        runStatement(sql, { actor, projectId: project.id, approved: false }, runFor(req)).then((r) => r.rows);
+      let total: (string | null)[];
+      try {
+        total = (await run(plan.total))[0] ?? [];
+      } catch (err) {
+        throw new HttpError(409, `The query on the source tables failed: ${(err as Error).message.slice(0, 500)}`);
+      }
+      // A dimension whose query fails gives no benchmark; the others still do.
+      const byDimension = await Promise.all(
+        plan.byDimension.map(async ({ dimension, sql }) => ({ dimension, rows: await run(sql).catch(() => []) }))
+      );
+      return { suggestions: benchmarkTests(view, plan, total, byDimension, draft.tests) };
     })
   );
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DataStateStatus } from './components/DataState';
 
 export class ApiError extends Error {
@@ -15,8 +15,10 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const json = (await res.json().catch(() => ({}))) as { error?: string };
-  if (!res.ok) throw new ApiError(res.status, json.error ?? `Request failed (${res.status})`);
+  const json = (await res.json().catch(() => null)) as { error?: string } | null;
+  if (!res.ok) throw new ApiError(res.status, json?.error ?? `Request failed (${res.status})`);
+  // A page that is not JSON, such as a sign-in page after the session ended.
+  if (json === null) throw new ApiError(res.status, 'The app returned an unexpected response. Reload the page.');
   return json as T;
 }
 
@@ -35,11 +37,28 @@ export function useResource<T>(path: string | null) {
     path,
     status: 'loading',
   });
+  // Only the newest request may write, and only for the path now shown.
+  const seq = useRef(0);
+  const shown = useRef(path);
+  useEffect(() => {
+    shown.current = path;
+  }, [path]);
   const fetchIt = useCallback(() => {
     if (path === null) return;
+    const mine = ++seq.current;
     api<T>(path).then(
-      (data) => setState({ path, status: 'ready', data }),
-      (err: unknown) => setState({ path, status: statusOf(err), error: (err as Error).message })
+      (data) => {
+        if (mine === seq.current) setState({ path, status: 'ready', data });
+      },
+      (err: unknown) => {
+        if (mine !== seq.current) return;
+        // A failed refresh keeps the data on the page: one bad poll must not blank it.
+        setState((prev) =>
+          prev.path === path && prev.data !== undefined
+            ? prev
+            : { path, status: statusOf(err), error: (err as Error).message }
+        );
+      }
     );
   }, [path]);
   useEffect(fetchIt, [fetchIt]);
@@ -50,7 +69,9 @@ export function useResource<T>(path: string | null) {
       setState({ path, status: 'loading' });
       fetchIt();
     },
-    setData: (data: T) => setState({ path, status: 'ready', data }),
+    setData: (data: T) => {
+      if (path === shown.current) setState({ path, status: 'ready', data });
+    },
     /** Refetches without a loading state. Stable across renders. */
     refresh: fetchIt,
   };

@@ -1,3 +1,4 @@
+import { SourceTrustWarning } from './SourceTrustWarning';
 import { useState } from 'react';
 import { Alert, Button, FormUI, Input, Typography } from '@databricks/design-system';
 import { dashboardCommand, validFolder } from '../../../shared/dashboard';
@@ -19,6 +20,7 @@ export function DashboardPanel({ projectId }: { projectId: string }) {
     <DataState status={res.status} message={res.error} onRetry={res.reload}>
       {v && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <SourceTrustWarning projectId={projectId} />
           <Typography.Text color="secondary">
             A starter AI/BI dashboard on the promoted view: KPIs for the first measures, a trend by month, and a
             breakdown by the first text dimension. Every number comes from the governed measures of the view. Apps

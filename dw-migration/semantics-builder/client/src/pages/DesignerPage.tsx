@@ -34,6 +34,8 @@ import { TimeMeasures } from '../components/TimeMeasures';
 import { VersionCompare } from '../components/VersionCompare';
 import { ReconcilePanel } from '../components/ReconcilePanel';
 import { TestEditor } from '../components/TestEditor';
+import { BenchmarkSuggest } from '../components/BenchmarkSuggest';
+import { SourceTrustWarning } from '../components/SourceTrustWarning';
 import { JoinDiagram } from '../components/JoinDiagram';
 import { MONO, SqlBlock } from '../components/SqlBlock';
 
@@ -594,8 +596,24 @@ function Designer({
                     Edit tests by hand
                   </Button>
                 </div>
+                <BenchmarkSuggest
+                  key={draft.version}
+                  projectId={projectId}
+                  version={draft.version}
+                  tests={draft.tests}
+                  disabled={dirty || !!busy || !saved}
+                  saving={busy === 'save'}
+                  onAdd={(tests) =>
+                    run('save', `/api/projects/${projectId}/designs`, {
+                      baseVersion: draft.version,
+                      yaml: draft.yaml,
+                      tests: [...draft.tests, ...tests],
+                    })
+                  }
+                />
               </>
             )}
+            <SourceTrustWarning projectId={projectId} />
             <div>
               <Button
                 componentId="gsb.designer.validate"

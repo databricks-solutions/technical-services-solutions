@@ -30,6 +30,7 @@ export interface RunContext {
 }
 
 const AUDIT_STATEMENT_MAX = 10_000;
+export const TIMED_OUT = 'The statement took more than 50 seconds and was canceled.';
 
 /**
  * The only path to the warehouse: allowlist, approval gate for DDL, audit before and after.
@@ -56,14 +57,16 @@ export async function runStatement(sql: string, ctx: RunContext, deps: RunDeps):
 
   const entry = { ...base, statement: checked.statement };
   await deps.audit({ ...entry, outcome: 'approved' });
+  let result: StatementResult;
   try {
-    const result = await deps.execute(checked.statement);
-    await deps.audit({ ...entry, outcome: 'succeeded' });
-    return result;
+    result = await deps.execute(checked.statement);
   } catch (err) {
     await deps.audit({ ...entry, outcome: 'failed', detail: { error: (err as Error).message } });
     throw err;
   }
+  // The statement ran. A failed audit write here must not report it as failed: the approved row is already stored.
+  await deps.audit({ ...entry, outcome: 'succeeded' }).catch((err: unknown) => console.error(err));
+  return result;
 }
 
 interface QueryablePool {
@@ -94,6 +97,7 @@ async function executeAsUser(statement: string): Promise<StatementResult> {
     on_wait_timeout: 'CANCEL',
     row_limit: 1000,
   });
+  if (res.status?.state === 'CANCELED') throw new Error(TIMED_OUT);
   if (res.status?.state !== 'SUCCEEDED') {
     throw new Error(res.status?.error?.message ?? `Statement ended in state ${res.status?.state ?? 'unknown'}`);
   }

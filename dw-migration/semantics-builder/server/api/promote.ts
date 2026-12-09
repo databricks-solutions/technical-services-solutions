@@ -150,15 +150,19 @@ export function registerPromoteRoutes(
         [project.id, plan.version, target, draft.yaml, actor]
       );
       const id = rows[0].id;
-      try {
-        await runStatement(plan.statement, { actor, projectId: project.id, approved: true }, runFor(req));
-        await db.query(`UPDATE gsb.promotion SET status = 'succeeded', finished_at = now() WHERE id = $1`, [id]);
-      } catch (err) {
-        await db.query(`UPDATE gsb.promotion SET status = 'failed', error = $2, finished_at = now() WHERE id = $1`, [
-          id,
-          (err as Error).message.slice(0, 1000),
-        ]);
-      }
+      const error = await runStatement(
+        plan.statement,
+        { actor, projectId: project.id, approved: true },
+        runFor(req)
+      ).then(
+        () => null,
+        (err: unknown) => (err as Error).message.slice(0, 1000)
+      );
+      await db.query(`UPDATE gsb.promotion SET status = $2, error = $3, finished_at = now() WHERE id = $1`, [
+        id,
+        error === null ? 'succeeded' : 'failed',
+        error,
+      ]);
       return build(req);
     })
   );

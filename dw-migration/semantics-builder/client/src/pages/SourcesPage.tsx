@@ -29,6 +29,7 @@ import type {
   RelatedTable,
   SourceReadiness,
 } from '../../../shared/readiness';
+import { READY_SCORE } from '../../../shared/readiness';
 import { api, useResource } from '../api';
 import { CertifyPanel } from '../components/CertifyPanel';
 import { FixEditor } from '../components/FixEditor';
@@ -50,7 +51,7 @@ const CHECK_TAG: Record<CheckStatus, { color: TagColor; label: string }> = {
 };
 
 const band = (score: number): [TagColor, string] =>
-  score >= 80 ? ['teal', 'Ready'] : score >= 50 ? ['lemon', 'Needs work'] : ['coral', 'Not ready'];
+  score >= READY ? ['teal', 'Ready'] : score >= 50 ? ['lemon', 'Needs work'] : ['coral', 'Not ready'];
 
 const FILL: Record<TagColor, string> = {
   teal: 'var(--db-alert-icon-color-success)',
@@ -60,6 +61,11 @@ const FILL: Record<TagColor, string> = {
 };
 
 const isOpen = (r: Recommendation) => r.status === 'proposed' || r.status === 'failed';
+const READY = READY_SCORE;
+/** Assessments that Improve until Ready runs to find more fixes. */
+const MAX_ROUNDS = 3;
+/** Tables in one assessment request. A small number keeps each request short. */
+const ASSESS_CHUNK = 5;
 
 function ScoreTag({ score }: { score: number | null }) {
   if (score === null) return <Tag componentId="gsb.sources.score">Not scored</Tag>;
@@ -372,6 +378,8 @@ export function SourcesPage() {
   const [edits, setEdits] = useState<FixEdits>({});
   const [sql, setSql] = useState<string[]>();
   const [adding, setAdding] = useState<'pick' | 'related'>();
+  const [batch, setBatch] = useState<Recommendation[]>();
+  const [progress, setProgress] = useState<string>();
   const [tab, setTab] = useTab(['plan', 'relationships', 'tables', 'certification', 'permissions'] as const, 'plan');
   const [search, setSearch] = useSearchParams();
   const openTable = (sourceId: string) =>
@@ -390,6 +398,7 @@ export function SourcesPage() {
     setReviewing(r);
   };
 
+  /** Resolves to the new view, or to undefined when the request failed. */
   const post = (key: string, path: string, body: unknown = {}) => {
     setBusy(key);
     setError(undefined);
@@ -397,15 +406,81 @@ export function SourcesPage() {
       (v) => {
         setBusy(undefined);
         view.setData(v);
+        return v;
       },
       (err: unknown) => {
         setBusy(undefined);
         setError((err as Error).message);
+        return undefined;
       }
     );
   };
   const addTables = (tables: string[]) =>
-    post('add', `/api/projects/${projectId}/sources`, { tables }).then(() => setAdding(undefined));
+    post('add', `/api/projects/${projectId}/sources`, { tables }).then((v) => {
+      if (v) setAdding(undefined);
+    });
+
+  /** Runs fn with the page busy. An error stops it and shows on the page. */
+  const guarded = async (key: string, fn: () => Promise<void>) => {
+    setBusy(key);
+    setError(undefined);
+    try {
+      await fn();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(undefined);
+      setProgress(undefined);
+    }
+  };
+
+  /** Assesses the sources a few at a time, and shows each part as it comes. extend keeps the open fixes. */
+  const assessAll = async (start: ReadinessView, extend: boolean, label: string) => {
+    let v = start;
+    const ids = start.sources.map((s) => s.sourceId);
+    for (let i = 0; i < ids.length; i += ASSESS_CHUNK) {
+      setProgress(
+        `${label}: ${Math.min(i + ASSESS_CHUNK, ids.length)} of ${ids.length} tables. This can take a minute.`
+      );
+      v = await api<ReadinessView>(`/api/projects/${projectId}/readiness/run`, {
+        extend,
+        sources: ids.slice(i, i + ASSESS_CHUNK),
+      });
+      view.setData(v);
+    }
+    return v;
+  };
+  const assess = (start: ReadinessView) =>
+    guarded('run', async () => {
+      await assessAll(start, false, 'Assessing');
+    });
+
+  /** Asks for more fixes until the plan reaches Ready or a round finds none, then opens them all for one review. */
+  const improve = (start: ReadinessView) =>
+    guarded('improve', async () => {
+      let v = start;
+      for (let round = 1; round <= MAX_ROUNDS && (v.score?.potential ?? 0) < READY; round++) {
+        const before = v.recommendations.filter(isOpen).length;
+        v = await assessAll(v, true, `Looking for more fixes, round ${round} of ${MAX_ROUNDS}`);
+        if (v.recommendations.filter(isOpen).length === before) break;
+      }
+      const open = v.recommendations.filter(isOpen);
+      if (open.length) setBatch(open);
+    });
+
+  /** Applies the reviewed fixes one request at a time, in the order of the plan: descriptions, then keys. */
+  const applyAll = (fixes: Recommendation[]) =>
+    guarded('batch', async () => {
+      for (const [i, r] of fixes.entries()) {
+        setProgress(`Applying ${i + 1} of ${fixes.length}: ${r.title}`);
+        view.setData(
+          await api<ReadinessView>(`/api/projects/${projectId}/recommendations/${r.id}/apply`, {
+            statements: r.statements,
+          })
+        );
+      }
+      setBatch(undefined);
+    });
   const intake = `/projects/${parentId}/sub/${projectId}/intake`;
 
   // A new sub-project starts here: choose the tables, then the assessment runs at once.
@@ -425,15 +500,15 @@ export function SourcesPage() {
           projectId={projectId}
           addLabel={(n) => `Add ${n} table${n === 1 ? '' : 's'} and assess`}
           onAdd={(tables) =>
-            post('add', `/api/projects/${projectId}/sources`, { tables }).then(() =>
-              post('run', `/api/projects/${projectId}/readiness/run`)
-            )
+            post('add', `/api/projects/${projectId}/sources`, { tables }).then(async (v) => {
+              if (v) await assess(v);
+            })
           }
         />
         {busy === 'run' && (
           <div role="status" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <Spinner label="Assessing" />
-            <Typography.Text color="secondary">Assessing the tables. This can take a minute.</Typography.Text>
+            <Typography.Text color="secondary">{progress ?? 'Assessing the tables.'}</Typography.Text>
           </div>
         )}
       </section>
@@ -448,7 +523,8 @@ export function SourcesPage() {
   );
   const openFixes = fixes.filter(isOpen);
   const selected = data?.sources.find((x) => x.sourceId === search.get('table')) ?? data?.sources[0];
-  const potential = Math.min(100, (data?.score?.score ?? 0) + openFixes.reduce((s, r) => s + r.scoreGain, 0));
+  const score = data?.score?.score ?? 0;
+  const potential = data?.score?.potential ?? 0;
   const addButtons = (
     <>
       <Button componentId="gsb.sources.add" icon={<PlusIcon />} disabled={!!busy} onClick={() => setAdding('pick')}>
@@ -476,10 +552,21 @@ export function SourcesPage() {
                 type="primary"
                 loading={busy === 'run'}
                 disabled={!!busy}
-                onClick={() => void post('run', `/api/projects/${projectId}/readiness/run`)}
+                onClick={() => void assess(data)}
               >
                 {assessed ? 'Assess again' : 'Assess sources'}
               </Button>
+              {assessed && (score < READY || openFixes.length > 0) && (
+                <Button
+                  componentId="gsb.sources.improve"
+                  icon={<SparkleIcon />}
+                  loading={busy === 'improve'}
+                  disabled={!!busy}
+                  onClick={() => void improve(data)}
+                >
+                  {score < READY ? 'Improve until Ready' : 'Review all fixes'}
+                </Button>
+              )}
               {addButtons}
               <Typography.Text color="secondary">
                 {data.sources.length} source{data.sources.length === 1 ? '' : 's'}
@@ -505,9 +592,13 @@ export function SourcesPage() {
             {busy === 'run' && (
               <div role="status" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                 <Spinner label="Assessing" />
-                <Typography.Text color="secondary">
-                  Checking {data.sources.length} tables. This can take a minute.
-                </Typography.Text>
+                <Typography.Text color="secondary">{progress ?? 'Assessing the tables.'}</Typography.Text>
+              </div>
+            )}
+            {busy === 'improve' && progress && (
+              <div role="status" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <Spinner label="Improving" />
+                <Typography.Text color="secondary">{progress}</Typography.Text>
               </div>
             )}
             {error && <Alert componentId="gsb.sources.error" type="error" closable={false} message={error} />}
@@ -541,6 +632,20 @@ export function SourcesPage() {
                         ? 'No open fixes. Types and naming are fixed in the metric view: cast columns and give fields business names.'
                         : 'Assess the sources to get a ranked plan.'}
                     </Typography.Text>
+                  )}
+                  {assessed && !openFixes.length && score < READY && (
+                    <Alert
+                      componentId="gsb.sources.not_ready"
+                      type="warning"
+                      closable={false}
+                      message={`The score is ${score}, below Ready (${READY}), and the plan has no open fix.`}
+                      description={[
+                        ...(data.score?.areas ?? [])
+                          .filter((a) => a.score < READY)
+                          .map((a) => `${a.label} (${a.score}): ${a.detail}`),
+                        'Improve until Ready looks for more fixes.',
+                      ].join(' ')}
+                    />
                   )}
                   {openFixes.length > 0 && (
                     <Table aria-label="Suggestions by table">
@@ -720,7 +825,9 @@ export function SourcesPage() {
                 void post(reviewing.id, `/api/projects/${projectId}/recommendations/${reviewing.id}/apply`, {
                   statements: reviewing.statements,
                   ...edits,
-                }).then(() => setReviewing(undefined));
+                }).then((v) => {
+                  if (v) setReviewing(undefined);
+                });
               }}
             >
               {reviewing && (
@@ -770,6 +877,43 @@ export function SourcesPage() {
           </div>
         )}
       </DataState>
+      <Modal
+        componentId="gsb.sources.batch_modal"
+        size="wide"
+        title={batch ? `Apply ${batch.length} fix${batch.length === 1 ? '' : 'es'}` : ''}
+        visible={!!batch}
+        okText="Apply all"
+        cancelText="Cancel"
+        okButtonProps={{ loading: busy === 'batch' }}
+        cancelButtonProps={{ disabled: busy === 'batch' }}
+        onCancel={() => busy !== 'batch' && setBatch(undefined)}
+        onOk={() => batch && void applyAll(batch)}
+      >
+        {batch && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <Alert
+              componentId="gsb.sources.batch_warning"
+              type="warning"
+              closable={false}
+              message={`Apply all changes Unity Catalog metadata as you, on the SQL warehouse. It does not change table data. With all of them the score is about ${potential}.`}
+              description="Review the SQL of each fix. To edit or leave out one description or key, cancel and use Tables. Descriptions run first, then primary keys, then foreign keys."
+            />
+            {busy === 'batch' && progress && (
+              <div role="status" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <Spinner label="Applying" />
+                <Typography.Text color="secondary">{progress}</Typography.Text>
+              </div>
+            )}
+            {error && <Alert componentId="gsb.sources.batch_error" type="error" closable={false} message={error} />}
+            {batch.map((r) => (
+              <div key={r.id} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <Typography.Text bold>{r.title}</Typography.Text>
+                <Sql statements={r.statements} />
+              </div>
+            ))}
+          </div>
+        )}
+      </Modal>
       {adding === 'pick' && (
         <AddTablesModal projectId={projectId} onAdd={addTables} onClose={() => setAdding(undefined)} />
       )}

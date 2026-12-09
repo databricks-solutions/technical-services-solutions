@@ -218,7 +218,7 @@ function Shell() {
               gap: 16,
             }}
           >
-            <ErrorBoundary>
+            <ErrorBoundary resetKey={pathname}>
               <Outlet context={projects} />
             </ErrorBoundary>
           </main>

@@ -27,12 +27,12 @@ A Databricks App that helps data teams design, validate, optimize, publish and g
 | Module                    | What it does                                                                                                                                                                                    | Status    |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
 | Projects and sub-projects | A project groups related KPI areas. A sub-project builds one metric view.                                                                                                                       | Available |
-| Sources & Readiness       | Pick UC tables, find how they relate, score readiness, review and apply metadata fixes (comments, keys, tags) as SQL you approve.                                                               | Available |
+| Sources & Readiness       | Pick UC tables, find how they relate, score readiness, review and apply metadata fixes (comments, keys, tags) as SQL you approve. **Improve until Ready** looks for more fixes until the score can reach 80, then applies them all after one review.                                                               | Available |
 | Intent & Context          | Draft a Semantic Brief (goal, audience, questions, measures, dimensions) with AI, edit it, and confirm it.                                                                                      | Available |
 | Metric dictionary         | Import certified definitions (Excel, CSV, Markdown, or a UC volume file) that every sub-project reuses.                                                                                         | Available |
 | Modeling patterns         | Try common metric patterns (ratios, windows, semi-additive) on your tables.                                                                                                                     | Available |
 | Metric Designer           | Generate a design with AI or start from a template, edit fields in tables or as YAML, see the join diagram, write tests, validate in the sandbox, and keep every change as a version.           | Available |
-| Optimize                  | Best-practice checks, stress test, materialization suggestions with a sandbox try, cost and a monthly budget, and Ask Genie (a Genie space, or Genie One). A Genie agent score (9 rule checks) with the place to fix each gap, and Optimize with benchmarks: the AI suggests one change for a wrong answer, you approve it, and the app keeps it only if the accuracy goes up. | Available |
+| Optimize                  | Best-practice checks, stress test, materialization suggestions with a sandbox try, cost and a monthly budget, and Ask Genie (a Genie space, or Genie One). A Genie agent score (10 rule checks, one of them that the source tables are Ready and certified) with the place to fix each gap, and Optimize with benchmarks: the AI suggests one change for a wrong answer, you approve it, and the app keeps it only if the accuracy goes up. | Available |
 | Publish                   | A left pane with five tasks: Promotion (promote a validated version, restore an older one), Governance (owner and read grants), Dashboard (a starter AI/BI dashboard and the command that creates it), Drift, and Pages.                                               | Available |
 | Pages for Discover        | Draft UC Semantics Pages from the certified dictionary, the brief glossary and the metric view. Pick the domain, edit the Pages, download one file, and copy the Genie Code bulk import prompt. | Available |
 | Metric views library      | All your metric views, their promoted and latest versions, and health. Import a metric view made outside the app.                                                                               | Available |
@@ -44,7 +44,7 @@ A Databricks App that helps data teams design, validate, optimize, publish and g
 | CI/CD bundle              | Publish, CI/CD bundle: the promoted view as a Declarative Automation Bundle (deploy job, nightly drift and test check with email on failure), to keep in Git and deploy from a pipeline. | Available |
 | Reconcile                 | Metric Designer, Reconcile: paste or load a CSV export of a legacy report; the app runs the same grouping on the sandbox view and shows each row with the difference and pass or fail per tolerance. Nothing is stored. Passing values become expected value tests. | Available |
 | Legacy import             | New, Import a legacy model: dbt MetricFlow (YAML or semantic_manifest.json) LookML (views and explores), Power BI (.pbit or TMDL) or SSAS Tabular (.bim, DAX by rules, the rest by AI to check) Tableau (.twb, .tds, .twbx, .tdsx) Cognos Framework Manager (model.xml) MicroStrategy (REST Modeling API JSON) or SSAS Multidimensional (.dsv, .dim and .cube, or .xmla) to a draft metric view in a new sub-project, by rules. Each field keeps its source definition and a status (converted, check it, not converted). | Available |
-| Golden project            | On the project page: the gates from certified tables to an approved, promoted view, Genie accuracy of 85% or more, and an up-to-date project Genie agent. | Available |
+| Golden project            | On the project page: the gates from Ready, certified tables to an approved, promoted view, Genie accuracy of 85% or more, and an up-to-date project Genie agent. | Available |
 | Data certification        | Sources & Readiness, **Certification**: read-only data checks (rows, freshness, nulls, empty strings, constant columns), a named reviewer approves the tables, then you set the governed tag `system.certification_status = certified` with SQL you examine. | Available |
 | Reviews                   | Promote can need approval. The author names a reviewer by email; the reviewer sees that version read-only (impact, tests, YAML, SQL) and approves or rejects it.                                | Available |
 | Discover and consolidate  | Scan schemas for metric views and SQL views, group the same KPI across views, show formula conflicts, propose one definition, import it, or add it to a dictionary as certified.                | Available |
@@ -57,7 +57,9 @@ A typical path for one KPI area. Each page shows the next step.
 1. **Projects > New project.** Name it and describe the business goal.
 2. **New sub-project.** One sub-project is one metric view, for example "Revenue".
 3. **Sources & Readiness.** Pick the tables in the Unity Catalog tree. Click **Assess sources**. Review the
-   improvement plan. To apply a fix, review the exact SQL and approve it. It runs as you.
+   improvement plan. To apply a fix, review the exact SQL and approve it. It runs as you. Below a score of 80,
+   click **Improve until Ready**: the app asks for more fixes for up to 3 rounds, then shows the SQL of all of
+   them for one review. **Apply all** runs them in order: descriptions, primary keys, foreign keys.
 4. **Intent & Context.** Click **Generate brief**, ask for changes in the chat, then **Confirm brief**.
    Use **Suggest the empty sections with AI** to fill gaps.
 5. **Metric Designer.** Click **Generate design** (AI), or **Start from a template** (no AI). Then:
@@ -65,7 +67,9 @@ A typical path for one KPI area. Each page shows the next step.
    - **Tests**: the questions the view must answer. **Edit tests by hand** if needed. A test compares the view
      with plain SQL, or checks one measure against an **expected value** with a tolerance, for example "Net
      Revenue where Customer Region = ASIA = 218,400,000,000 +/- 0.5%" from the legacy report. Promote needs a
-     validated version, so every test must pass first.
+     validated version, so every test must pass first. **Suggest benchmarks** proposes expected value tests:
+     each measure in total and for the top values of a few dimensions, with the values from plain SQL on the
+     source tables. You pick the ones to add.
    - **Validate** creates the view in the sandbox schema and runs the tests. **Fix with AI** helps when a
      test fails.
    - **History** lists every version. **Restore** copies an old version as a new one.

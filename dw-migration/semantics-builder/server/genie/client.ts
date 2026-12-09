@@ -1,5 +1,6 @@
 import { getExecutionContext, getWarehouseId, isInUserContext } from '@databricks/appkit';
-import { Time, TimeUnits } from '@databricks/sdk-experimental';
+// The SDK is CommonJS: Node cannot load its named exports from an ES module, so take them from the default.
+import sdk from '@databricks/sdk-experimental';
 import type { RunAsUser } from '../sql/runner';
 import { parseOneChat } from './onechat';
 import type { OneChatAnswer } from './onechat';
@@ -10,7 +11,7 @@ const MAX_STREAM_BYTES = 4 * 1024 * 1024;
 /** A REST call to Genie that takes longer than this is given up, so a hung connection cannot hold a request. */
 const REST_TIMEOUT_MS = 60_000;
 /** The longest wait for one Genie answer. The SDK default is 20 minutes. */
-const ANSWER_TIMEOUT = new Time(4, TimeUnits.minutes);
+const ANSWER_TIMEOUT = new sdk.Time(4, sdk.TimeUnits.minutes);
 
 export interface GenieAnswer {
   text: string;

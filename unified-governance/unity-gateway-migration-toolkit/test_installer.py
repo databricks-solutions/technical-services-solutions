@@ -2941,7 +2941,9 @@ def test_no_dangling_rollback_sentence_when_no_pending_run_has_a_log(monkeypatch
     """Kevin's second review: "Roll them back later with the command line (...):" was followed by a blank line."""
     ws = _kept_results_with_services(monkeypatch, logs=False)
     res = run_notebook(monkeypatch, ws, uninstall_widgets("uninstall: preview", results_schema="main.ug_migration"))
-    assert "none of them has an apply log" in res.text
+    assert "None of them has an apply log" in res.text
+    assert "Roll them back later with the command line" not in res.text  # it can't: no log
+    assert f"None of them has an apply log in {FOLDER}/apply_logs" in res.text  # the path keeps its case
     assert not re.search(r"\):\n\s*\n", res.text) and not re.search(r"\):\s*$", res.text, re.M)
 
 
@@ -2992,16 +2994,19 @@ def test_workspace_access_through_a_late_group_counts_and_an_unknown_sp_is_skipp
 
 def test_rollback_list_names_the_runs_without_a_log():
     """Kevin's approval of 0.11.0 (non-blocking): with logs for only some runs, the others were left out silently."""
-    text = H["rollback_block"](FOLDER, [A1, A2], {A1})
+    text = H["rollback_block"](FOLDER, [A1, A2], {A1}, "Roll back", "NONE")
     assert f"rollback --log {A1}.jsonl" in text and f"rollback --log {A2}.jsonl" not in text
     assert f"no apply log in {FOLDER}/apply_logs for apply run(s) {A2}" in text
-    assert "no apply log" not in H["rollback_block"](FOLDER, [A1, A2], {A1, A2})
+    assert "no apply log" not in H["rollback_block"](FOLDER, [A1, A2], {A1, A2}, "Roll back", "NONE")
+    assert H["rollback_block"](FOLDER, [A1, A2], set(), "Roll back", "NONE") == "NONE"
     _, keep, _, _ = H["uninstall_plan"](False, False, False, _pending(), {A1}, [], "c.s", FOLDER, True)
     assert any(A2 in k and "no apply log" in k for k in keep) and any(f"--log {A1}.jsonl" in k for k in keep)
     _, keep, _, _ = H["uninstall_plan"](False, False, False, _pending(), {A1, A2}, [], "c.s", FOLDER, True)
     assert not any("no apply log" in k for k in keep)
     _, _, problems, warnings = H["uninstall_plan"](True, False, False, _pending(), {A1}, [], "c.s", FOLDER, True)
-    assert any(A2 in w and "no apply log" in w for w in warnings) and problems
+    assert any(w.startswith("no apply log") and A2 in w for w in warnings) and problems
+    assert H["cli_rollback"](FOLDER, A1, {A1}).startswith(" Or roll it back") and f"--log {A1}.jsonl" in H["cli_rollback"](FOLDER, A1, {A1})
+    assert "can't roll it back" in H["cli_rollback"](FOLDER, A2, {A1}) and "export" not in H["cli_rollback"](FOLDER, A2, {A1})
 
 
 def test_later_cleanup_rollback_list_names_the_run_without_a_log(monkeypatch):

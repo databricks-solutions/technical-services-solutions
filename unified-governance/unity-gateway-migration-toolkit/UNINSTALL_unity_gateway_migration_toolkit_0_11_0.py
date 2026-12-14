@@ -448,13 +448,24 @@ def app_update_spec(existing: apps.App, **set_fields) -> apps.App:
     return apps.App(**kept)
 
 
-def rollback_block(folder: str, apply_ids, logs) -> str:
-    """'(note):' and one rollback command per run with a log, or why there are none. Follows a sentence."""
+def rollback_block(folder: str, apply_ids, logs, lead: str, none: str) -> str:
+    """lead, '(note):' and one rollback command per run with a log, then the runs without one. When no run has a log,
+    `none` instead (a sentence that starts with no_logs_text), so the message never offers a command it can't print."""
     cmds = [rollback_command(folder, a) for a in apply_ids if a in logs]
     if not cmds:
-        return (f": none of them has an apply log in {folder}/apply_logs, so the command line can't roll them back "
-                "(delete those services by hand)")
-    return f" ({DRY_RUN_NOTE}):\n    " + "\n    ".join(cmds) + no_log_note(folder, apply_ids, logs)
+        return none
+    return f"{lead} ({DRY_RUN_NOTE}):\n    " + "\n    ".join(cmds) + no_log_note(folder, apply_ids, logs)
+
+
+def cli_rollback(folder: str, apply_id: str, logs) -> str:
+    """' Or roll it back from the command line ...' for one run, or that it has no log to roll back from."""
+    if apply_id in logs:
+        return f" Or roll it back from the command line ({DRY_RUN_NOTE}):\n    " + rollback_command(folder, apply_id)
+    return f" It has no apply log in {folder}/apply_logs, so the command line can't roll it back"
+
+
+def no_logs_text(folder: str) -> str:
+    return f"none of them has an apply log in {folder}/apply_logs, so the command line can't roll them back"
 
 
 def no_log_note(folder: str, apply_ids, logs) -> str:
@@ -508,7 +519,7 @@ def uninstall_plan(drop: bool, remove_logs: bool, rollback: bool, pending: list[
                 "Roll them back later from the command line: download the same toolkit zip, unzip it, and run ("
                 + DRY_RUN_NOTE + "):" if cmds else f"None of them has an apply log in {folder}/apply_logs, so the "
                 "command line can't roll them back (delete those services by hand)"))
-            warnings += cmds + ([no_log_note(folder, ids, logs).strip()] if cmds and missing else [])
+            warnings += cmds + ([no_log_note(folder, ids, logs).strip()[1:-1]] if cmds and missing else [])
         else:
             keep += [f"roll back later ({DRY_RUN_NOTE}):\n    " + rollback_command(folder, a) for a in ids if a in logs]
             if missing:
@@ -1213,9 +1224,12 @@ if UNINSTALL and not MINE and not EXISTING_APP and not exists(MARKER):
     _stop = []
     if _pending and ROLLBACK:
         _stop.append(f"{len(_pending)} apply run(s) still have services in place, and the apply job is gone with the "
-                     "app, so they can't be rolled back here. Roll them back with the command line, from the unzipped "
-                     "toolkit download, then run again, or set 3. Roll back services = no to keep them"
-                     + rollback_block(FOLDER, [p["apply_id"] for p in _pending], _logs))
+                     "app, so they can't be rolled back here. " + rollback_block(
+                         FOLDER, [p["apply_id"] for p in _pending], _logs,
+                         "Roll them back with the command line, from the unzipped toolkit download, then run again, "
+                         "or set 3. Roll back services = no to keep them",
+                         "N" + no_logs_text(FOLDER)[1:] + ": delete those services by hand, then run again, or set "
+                         "3. Roll back services = no to keep them"))
     elif REMOVE_LOGS and _logs and not _history:
         _stop.append(f"the apply history in {_given} can't be read, so nothing says whether services from these runs are "
                      f"still in place: the apply logs in {FOLDER}/apply_logs are kept. Set 5. Remove apply logs = no")
@@ -1246,8 +1260,9 @@ if UNINSTALL and not MINE and not EXISTING_APP and not exists(MARKER):
                       " (set 5. Remove apply logs = yes to remove them and the folder)"))
     if _pending:
         _keeps.append(f"Unity Gateway services created by {len(_pending)} apply run(s): callers that moved to them keep "
-                      "working. Roll them back later with the command line"
-                      + rollback_block(FOLDER, [p["apply_id"] for p in _pending], _logs))
+                      "working. " + rollback_block(FOLDER, [p["apply_id"] for p in _pending], _logs,
+                                                   "Roll them back later with the command line",
+                                                   "N" + no_logs_text(FOLDER)[1:] + " (delete those services by hand)"))
     if _keeps:
         print("Uninstall keeps:\n- " + "\n- ".join(_keeps))
     if PREVIEW:
@@ -1904,12 +1919,11 @@ def roll_back_all(st: dict) -> dict:
                 # The app is stopped by now, so its Apply page can't be the first place to look: the job run says why.
                 lines.append(f"- {p['apply_id']}: {s}: see why in the latest run of Jobs > [{APP_NAME}] Unity Gateway "
                              "migration apply (its output names the object it couldn't read or the check that refused "
-                             "it), fix the cause, and run uninstall again. Or roll it back from the command line ("
-                             + DRY_RUN_NOTE + "):\n    " + rollback_command(FOLDER, p["apply_id"]))
+                             "it), fix the cause, and run uninstall again." + cli_rollback(FOLDER, p["apply_id"], st["logs"]))
             else:
                 lines.append(f"- {p['apply_id']}: {s}: open the app's Apply page for this run to see why, fix the cause "
-                             "(the message names the grant or object), and run uninstall again. Or roll it back from the "
-                             "command line (" + DRY_RUN_NOTE + "):\n    " + rollback_command(FOLDER, p["apply_id"]))
+                             "(the message names the grant or object), and run uninstall again."
+                             + cli_rollback(FOLDER, p["apply_id"], st["logs"]))
         raise ValueError(f"Uninstall stopped: the rollback of {len(st['pending'])} apply run(s) didn't finish ({reason}):\n"
                          + "\n".join(lines) + "\nThe app is stopped (start it again in Compute > Apps if you keep it). "
                          "Nothing else was removed: the app, jobs and files are still there.")
@@ -1943,9 +1957,10 @@ if UNINSTALL:
         print(line if line.startswith("  ") else "WARNING: " + line)
     blocked = PROBLEMS + plan_problems
     if ROLLBACK and st["pending"] and not apply_job_ids():
-        blocked.append("the apply job of this app is missing, so its services can't be rolled back here: roll them back "
-                       "with the command line, from the unzipped toolkit download, then run uninstall again"
-                       + rollback_block(FOLDER, [p["apply_id"] for p in st["pending"]], st["logs"]))
+        blocked.append("the apply job of this app is missing, so its services can't be rolled back here: " + rollback_block(
+            FOLDER, [p["apply_id"] for p in st["pending"]], st["logs"],
+            "roll them back with the command line, from the unzipped toolkit download, then run uninstall again",
+            no_logs_text(FOLDER) + " either: delete those services by hand, then run uninstall again"))
     if PREVIEW:
         if blocked:
             print("Remove would stop:\n- " + "\n- ".join(blocked))

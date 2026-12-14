@@ -454,7 +454,14 @@ def rollback_block(folder: str, apply_ids, logs) -> str:
     if not cmds:
         return (f": none of them has an apply log in {folder}/apply_logs, so the command line can't roll them back "
                 "(delete those services by hand)")
-    return f" ({DRY_RUN_NOTE}):\n    " + "\n    ".join(cmds)
+    return f" ({DRY_RUN_NOTE}):\n    " + "\n    ".join(cmds) + no_log_note(folder, apply_ids, logs)
+
+
+def no_log_note(folder: str, apply_ids, logs) -> str:
+    """Kevin's review: when only some runs have a log, name the others instead of leaving them out of the list."""
+    missing = [a for a in apply_ids if a not in logs]
+    return (f"\n    (no apply log in {folder}/apply_logs for apply run(s) {', '.join(missing)}, so the command line can't "
+            "roll them back: delete their services by hand)" if missing else "")
 
 
 def rollback_command(folder: str, apply_id: str) -> str:
@@ -501,9 +508,11 @@ def uninstall_plan(drop: bool, remove_logs: bool, rollback: bool, pending: list[
                 "Roll them back later from the command line: download the same toolkit zip, unzip it, and run ("
                 + DRY_RUN_NOTE + "):" if cmds else f"None of them has an apply log in {folder}/apply_logs, so the "
                 "command line can't roll them back (delete those services by hand)"))
-            warnings += cmds
+            warnings += cmds + ([no_log_note(folder, ids, logs).strip()] if cmds and missing else [])
         else:
             keep += [f"roll back later ({DRY_RUN_NOTE}):\n    " + rollback_command(folder, a) for a in ids if a in logs]
+            if missing:
+                keep.append(no_log_note(folder, ids, logs).strip()[1:-1])
     else:
         keep.append("no Unity Gateway services: no apply run has created any that is still in place")
     if drop and unmatched:

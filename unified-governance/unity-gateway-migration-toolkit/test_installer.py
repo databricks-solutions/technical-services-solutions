@@ -2988,3 +2988,25 @@ def test_workspace_access_through_a_late_group_counts_and_an_unknown_sp_is_skipp
     ws.sp_access = {SP_ID: {"entitlements": [], "groups": [f"g{i}" for i in range(60)]}}  # too many to read: no NOTE
     res = run_notebook(monkeypatch, ws, install_widgets(run_as=SP_ID))
     assert not res.raised and "Run-as workspace access" not in res.text
+
+
+def test_rollback_list_names_the_runs_without_a_log():
+    """Kevin's approval of 0.11.0 (non-blocking): with logs for only some runs, the others were left out silently."""
+    text = H["rollback_block"](FOLDER, [A1, A2], {A1})
+    assert f"rollback --log {A1}.jsonl" in text and f"rollback --log {A2}.jsonl" not in text
+    assert f"no apply log in {FOLDER}/apply_logs for apply run(s) {A2}" in text
+    assert "no apply log" not in H["rollback_block"](FOLDER, [A1, A2], {A1, A2})
+    _, keep, _, _ = H["uninstall_plan"](False, False, False, _pending(), {A1}, [], "c.s", FOLDER, True)
+    assert any(A2 in k and "no apply log" in k for k in keep) and any(f"--log {A1}.jsonl" in k for k in keep)
+    _, keep, _, _ = H["uninstall_plan"](False, False, False, _pending(), {A1, A2}, [], "c.s", FOLDER, True)
+    assert not any("no apply log" in k for k in keep)
+    _, _, problems, warnings = H["uninstall_plan"](True, False, False, _pending(), {A1}, [], "c.s", FOLDER, True)
+    assert any(A2 in w and "no apply log" in w for w in warnings) and problems
+
+
+def test_later_cleanup_rollback_list_names_the_run_without_a_log(monkeypatch):
+    ws = FakeWS()
+    seed_install(ws, pending=[(A1, 2, RUN1), (A2, 1, RUN2)], logs=[A1])
+    assert not run_notebook(monkeypatch, ws, uninstall_widgets(drop_data="no")).raised
+    res = run_notebook(monkeypatch, ws, uninstall_widgets("uninstall: preview", results_schema="main.ug_migration"))
+    assert f"rollback --log {A1}.jsonl" in res.text and f"apply run(s) {A2}, so the command line" in res.text, res.text[-1500:]

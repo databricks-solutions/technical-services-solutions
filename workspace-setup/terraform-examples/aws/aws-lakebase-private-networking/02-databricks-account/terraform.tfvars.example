@@ -1,0 +1,29 @@
+# Run by: Databricks account admin (OAuth M2M service principal). No AWS credentials needed.
+databricks_account_id = "00000000-0000-0000-0000-000000000000"
+region                = "us-east-1" # must match the existing UC metastore
+prefix                = "ws2-lakebase"
+workspace_name        = "ws2-lakebase-private"
+workspace_custom_tags = { project = "lakebase_feature_serving", environment = "prod" }
+metastore_id          = "00000000-0000-0000-0000-000000000000" # the EXISTING metastore in this region
+
+# ---- From stack 01 output handoff_to_databricks ----
+frontend_aws_vpc_endpoint_id       = "vpce-0aaaaaaaaaaaaaaaa"
+service_direct_aws_vpc_endpoint_id = "vpce-0bbbbbbbbbbbbbbbb"
+managed_services_kms_key_arn       = "arn:aws:kms:us-east-1:111122223333:key/00000000-0000-0000-0000-000000000000"
+managed_services_kms_key_alias     = "alias/ws2-lakebase-managed-services"
+
+# Phase 1: true. Final phase (after DNS tests pass): false.
+public_access_enabled = true
+
+# ---- NCC: only if feature-table bucket policies restrict by VPC endpoint / network ----
+ncc_s3_bucket_names = []
+ncc_s3_rule_enabled = false
+
+# ---- Identity ----
+workspace_admin_users = ["platform.admin@example.com"]
+workspace_groups      = { "ml-engineers" = "USER" }
+service_principals = {
+  pipelines = "ws2-sync-pipelines"
+  serving   = "ws2-feature-serving"
+  app       = "ws2-app-client"
+}

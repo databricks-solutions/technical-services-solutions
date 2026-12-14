@@ -1,0 +1,62 @@
+# Run by: Databricks platform / metastore admin, using a service principal that is a user in WS1 and WS2.
+# No AWS credentials needed. After WS2's public access is blocked, run from a network that reaches WS2 privately.
+databricks_account_id = "00000000-0000-0000-0000-000000000000"
+prefix                = "ws2-lakebase"
+tags                  = { project = "lakebase_feature_serving", environment = "prod" }
+
+# ---- From stack 02 outputs ----
+ws2_workspace_id  = "1234567890123456"
+ws2_workspace_url = "https://dbc-yyyyyyyy-yyyy.cloud.databricks.com"
+
+ws1_workspace_url = "https://dbc-xxxxxxxx-xxxx.cloud.databricks.com" # existing public WS1
+
+# ---- WS2 security settings ----
+enable_compliance_security_profile = false # decide with InfoSec
+compliance_standards               = ["NONE"] # ["HIPAA"] enables Lakebase pgaudit
+disable_personal_access_tokens     = true
+
+# ---- Unity Catalog (run through WS1) ----
+catalog_bindings = {
+  # only for ISOLATED catalogs
+  "features"     = "BINDING_TYPE_READ_ONLY"  # WS1-written Delta feature tables
+  "online_store" = "BINDING_TYPE_READ_WRITE" # synced-table targets + pipeline storage
+}
+storage_credential_bindings = []
+external_location_bindings  = []
+
+sync_principal                     = "00000000-0000-0000-0000-000000000000" # application ID of the SP running this stack
+sync_storage_catalog               = "online_store"
+sync_storage_schema                = "lakebase_sync_meta"
+create_sync_storage_schema         = true
+create_synced_table_target_schemas = true # creates online_store.serving below
+system_schemas                     = []   # e.g. ["access"] if not already enabled on the metastore
+
+# ---- Lakebase ----
+create_lakebase               = true
+lakebase_project_id           = "feature-serving"
+lakebase_min_cu               = 4
+lakebase_max_cu               = 8
+lakebase_scale_to_zero        = false
+lakebase_ha_computes          = 2
+lakebase_readable_secondaries = false
+lakebase_read_replicas        = 0
+lakebase_pitr_retention       = "2592000s" # 30 days
+lakebase_postgres_database    = "databricks_postgres"
+lakebase_uc_catalog_name      = "" # optional, e.g. "feature_serving_pg"
+
+lakebase_consumer_sps = {
+  # role_id = application ID of an app SP that reads Postgres directly over Service Direct
+  # "app-reader" = "00000000-0000-0000-0000-000000000000"
+}
+
+# ---- Synced tables ----
+synced_tables = {
+  "online_store.serving.customer_features" = {
+    source_table        = "features.gold.customer_features"
+    primary_key_columns = ["customer_id"]
+    scheduling_policy   = "TRIGGERED"
+    # LTAP Direct Writes (GA): faster initial load, no load on the live endpoint. Decide before the
+    # first apply; it can't be switched on for an existing synced table.
+    ltap_direct_writes = true
+  }
+}

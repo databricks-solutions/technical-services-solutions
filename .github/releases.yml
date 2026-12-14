@@ -83,6 +83,11 @@
   kind: "Terraform"
   path: "workspace-setup/terraform-examples/aws/aws-byovpc-uc"
 
+- slug: aws-lakebase-private-networking
+  name: "AWS Lakebase Private Networking"
+  kind: "Terraform"
+  path: "workspace-setup/terraform-examples/aws/aws-lakebase-private-networking"
+
 - slug: aws-serverless-ncc
   name: "AWS Serverless NCC"
   kind: "Terraform"

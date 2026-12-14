@@ -52,7 +52,7 @@ Checklist:
   [OK  ] Schema for new model services: main.ug_migrated doesn't exist: it will be created
 ```
 
-- **Preview makes no writes.** A FIX stops there, or stops the confirmed install before any remaining resources change. After confirmation, a warehouse may already have started when a later system-table FIX appears.
+- **Preview makes no writes.** A FIX stops there, or stops the confirmed install before any remaining resources change. A stopped warehouse starts only after confirmation and only when no other FIX was found, but the four system-table checks need it running, so a system-table FIX can still appear after it started.
 - **NOTE** doesn't stop it. Preview never starts a warehouse or creates a schema. If the schema for new model services can't be created after confirmation, the install still finishes: scans work, and Apply waits with the SQL.
 
 When installation finishes, open the app, wait a few minutes for the first snapshot, then go to **Scans** and click **Start scan**.
@@ -65,7 +65,7 @@ When installation finishes, open the app, wait a few minutes for the first snaps
 |---|---|
 | `app_name` | A second install. An older install (`unity-gateway-migration` from 0.8, `ug-migration` from 0.7) is found without it when it's the only one |
 | `operators` | Who can start jobs in the app. Default: you. A list or comma-separated string works |
-| `run_as` | A shared install: the jobs run as this service principal's name or application ID. You need its **Service principal: User** role |
+| `run_as` | A shared install: the jobs run as this service principal's name or application ID. You need its **Service principal: User** role, and it needs the **Workspace access** entitlement (the checklist adds a NOTE when it can't find it) |
 | `create_target` | `False` if you'll create the model-service schema yourself (the SQL is printed) |
 | `results_schema`, `install_folder` | Other locations |
 | `secret_schemas`, `allow_secret_read` | Secret mapping in Apply. Lists or comma-separated schemas work |
@@ -107,4 +107,4 @@ The [user guide](USER_GUIDE.md#installer-settings) lists every setting, and [Tro
 
 ## Uninstall
 
-Import `UNINSTALL_unity_gateway_migration_toolkit_0_11_0.py` from the same zip. Run all with **1. Action** = `preview` first: it lists what would be removed and kept, and changes nothing. Then set **1. Action** to `remove` and Run all again. Model services created by Apply stay unless you set **3. Roll back services** to `yes`. See [Uninstall and cleanup](USER_GUIDE.md#6-uninstall-and-cleanup).
+Import `UNINSTALL_unity_gateway_migration_toolkit_0_11_0.py` from the same zip. Run all with **1. Action** = `preview` first: it lists what would be removed and kept, and changes nothing. Then set **1. Action** to `remove` and Run all again. Model services created by Apply stay unless you set **3. Roll back services** to `yes`. **5. Remove apply logs** = `yes` deletes only the toolkit's own `<apply_id>.jsonl` files and its marker; other files in `apply_logs` stay. Results kept by an earlier uninstall can be removed later with the same notebook. See [Uninstall and cleanup](USER_GUIDE.md#6-uninstall-and-cleanup).

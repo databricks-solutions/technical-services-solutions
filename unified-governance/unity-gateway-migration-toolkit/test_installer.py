@@ -3010,3 +3010,15 @@ def test_later_cleanup_rollback_list_names_the_run_without_a_log(monkeypatch):
     assert not run_notebook(monkeypatch, ws, uninstall_widgets(drop_data="no")).raised
     res = run_notebook(monkeypatch, ws, uninstall_widgets("uninstall: preview", results_schema="main.ug_migration"))
     assert f"rollback --log {A1}.jsonl" in res.text and f"apply run(s) {A2}, so the command line" in res.text, res.text[-1500:]
+
+
+
+def test_rollback_yes_without_the_apply_job_says_to_fix_the_stop_first(monkeypatch):
+    """Without the apply job, a run with no log can't be tied to this install, so it shows as another install's run."""
+    ws = FakeWS()
+    ids = seed_install(ws, pending=[(A1, 2, RUN1), (A2, 1, RUN2)], logs=[A1])
+    del ws.jobs[ids["apply"]]
+    res = run_notebook(monkeypatch, ws, uninstall_widgets("uninstall: preview", rollback_services="yes"))
+    stop = res.text.split("Remove would stop:")[1]
+    assert f"rollback --log {A1}.jsonl" in stop and A2 not in stop.split("\n- ")[1], stop
+    assert not re.search(r"\):\n\s*\n", stop) and "Fix what would stop the remove" in stop

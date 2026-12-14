@@ -1257,7 +1257,8 @@ if UNINSTALL and not MINE and not EXISTING_APP and not exists(MARKER):
     if PREVIEW:
         if _stop:
             print("Remove would stop:\n- " + "\n- ".join(_stop))
-        print("\nNothing was changed. Set 1. Action = remove and 4. Remove results tables = yes, then run again.")
+        print("\nNothing was changed. " + ("Fix what would stop the remove, then set" if _stop else "Set")
+              + " 1. Action = remove and 4. Remove results tables = yes, and run again.")
         LEFTOVER_EXIT = "uninstall preview: nothing changed"
     elif not DROP:
         raise ValueError("Nothing was changed: set 4. Remove results tables = yes to remove them")
@@ -1947,13 +1948,13 @@ if UNINSTALL:
     blocked = PROBLEMS + plan_problems
     if ROLLBACK and st["pending"] and not apply_job_ids():
         blocked.append("the apply job of this app is missing, so its services can't be rolled back here: roll them back "
-                       "with the command line, from the unzipped toolkit download, then run uninstall again (" + DRY_RUN_NOTE + "):\n    "
-                       + "\n    ".join(rollback_command(FOLDER, p["apply_id"]) for p in st["pending"]
-                                       if p["apply_id"] in st["logs"]))
+                       "with the command line, from the unzipped toolkit download, then run uninstall again"
+                       + rollback_block(FOLDER, [p["apply_id"] for p in st["pending"]], st["logs"]))
     if PREVIEW:
         if blocked:
             print("Remove would stop:\n- " + "\n- ".join(blocked))
-        print("\nNothing was changed. Set 1. Action = remove and run again to remove.")
+        print("\nNothing was changed. " + ("Fix what would stop the remove, then set" if blocked else "Set")
+              + " 1. Action = remove and run again to remove.")
 
 # COMMAND ----------
 

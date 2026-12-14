@@ -7,3 +7,5 @@ sf_export/
 out/
 snowflake_input/
 snowflake_input_*/
+bq_export/
+pairs.txt

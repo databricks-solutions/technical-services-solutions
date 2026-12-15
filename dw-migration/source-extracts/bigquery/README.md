@@ -9,11 +9,15 @@ These scripts export the code (DDL) of your BigQuery objects as **one UTF-8 `.sq
 
 Each pair of scripts produces the same output.
 
-> ✅ **Tested** on macOS 26 (Apple Silicon), ~3,000 objects:
-> - bash 3.2: `bq_export_ddl.sh` ~10 s, `bq_list_pairs.sh` OK
-> - PowerShell 7.7: `bq_export_ddl.ps1` ~15 s, `bq_list_pairs.ps1` OK; output identical to bash
+> ✅ **Tested** against live BigQuery (one project, 10 locations, ~2,450 objects incl. Korean / Portuguese text); `bq_list_pairs` + `bq_export_ddl`, output byte-identical on every platform:
 >
-> Not tested: Windows, Linux, Windows PowerShell 5.1.
+> | Platform | Shell | Export time |
+> | :-- | :-- | :-- |
+> | macOS 26 (Apple Silicon) | bash 3.2, PowerShell 7.7 | ~10 s, ~15 s |
+> | Ubuntu 22.04 | bash 5.1, PowerShell 7.7 | ~65 s, ~110 s |
+> | Windows Server 2022 | Windows PowerShell 5.1 | ~3 min |
+>
+> Edge cases (names differing only in case, missing DDL, permission errors, a 6,000-object / ~6 MB result) were tested with a stubbed `bq` on all three shells. Times depend mostly on the network to BigQuery.
 
 ## What it does
 
@@ -25,6 +29,8 @@ For each `project:region` pair you pass, the script runs two read-only queries a
 | `` `<project>`.`region-<region>`.INFORMATION_SCHEMA.ROUTINES `` | functions (SQL / JavaScript), table functions, procedures |
 
 One query per view covers **every dataset in that region**, so you don't list datasets one by one.
+
+**Not included** (not in `INFORMATION_SCHEMA` DDL): scheduled queries, saved queries, Dataform / dbt / Composer code, BigQuery ML models, row access policies, and IAM (e.g. authorized views). Export those separately if the assessment needs them.
 
 Output layout:
 
@@ -138,12 +144,16 @@ Done: 449 files in bq_export
 
 - **`[WARN] no DDL for <dataset>.<object>`** (PowerShell: `WARNING: no DDL for ...`): the object came back without DDL and no file was written. This is usually a permissions gap or an unsupported object type.
 - **Counts:** compare them with what you expect per project.
+- **`[ERROR] query failed for <project>:<region>`**: the query for that pair failed (the missing permissions, if any, are shown in brackets, followed by the full `bq` message). The script continues with the next pair and exits with code 1 at the end. Fix the grant (see *Troubleshooting*) and re-run for that pair.
+- **`[WARN] name differs only in case from another object: <dataset>.<object> -> <path>`**: BigQuery names are case-sensitive (`Orders` and `orders` can both exist), but macOS and Windows file systems are not. To keep one from overwriting the other, the 2nd, 3rd, ... object is written as `<object>__2.sql`, `<object>__3.sql`, ... (the DDL inside keeps the real name). Datasets whose names differ only in case end up in the same folder there; no file is lost because the object names still differ.
 - **Replicated datasets:** a dataset with a cross-region replica appears in both locations' `INFORMATION_SCHEMA`. Its objects are written twice to the same path, so the `Done:` total can be a little higher than the number of files on disk. The DDL is identical, so nothing is lost.
 - **UTF-8** (optional). This prints only files that are *not* valid UTF-8, so no output means all is good:
 
   ```bash
   find bq_export -name '*.sql' -exec sh -c 'iconv -f UTF-8 -t UTF-8 "$1" >/dev/null 2>&1 || echo "$1"' _ {} \;
   ```
+
+  The scripts always write UTF-8, so this matters only if the files were opened and re-saved on the way (for example by a Windows editor that saves as UTF-16 "Unicode"). To check for and convert UTF-16 files on macOS, Linux or Windows, use [`utilities/utf8-conversion`](../../utilities/utf8-conversion).
 
 ## Cost and safety
 

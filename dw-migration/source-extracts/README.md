@@ -11,7 +11,7 @@ Use this kit when the live Profiler / query-history path cannot run: privilege l
 | Source | Path | Tooling | Scope | Status |
 |---|---|---|---|---|
 | Snowflake | [`snowflake`](snowflake) | Python (`export.py`) | DDL; optional query history | Ready |
-| BigQuery | [`bigquery`](bigquery) | bash + PowerShell (`bq` CLI) | DDL only | Ready (tested on macOS) |
+| BigQuery | [`bigquery`](bigquery) | bash + PowerShell (`bq` CLI) | DDL only | Ready (tested on macOS, Linux, Windows) |
 
 Each source is self-contained: its own exporter, auth setup, and runbook (`README.md`).
 

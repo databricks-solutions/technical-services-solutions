@@ -9,6 +9,7 @@ set -euo pipefail
 
 command -v bq >/dev/null || { echo "bq CLI not found" >&2; exit 1; }
 command -v jq >/dev/null || { echo "jq not found" >&2; exit 1; }
+export PYTHONIOENCODING=utf-8   # bq is Python: always emit UTF-8 (matters in Git Bash / C locale)
 
 if [ "${1:-}" = "--all" ]; then
   # Every project visible to the signed-in account in BigQuery (same list as the Console's project picker).
@@ -23,6 +24,7 @@ elif [ $# -eq 0 ]; then
   set -- "$current"
 fi
 
+ERR="$(mktemp)"; trap 'rm -f "$ERR"' EXIT
 failed=0
 for project in "$@"; do
   # 1. Dataset locations. Progress and errors go to stderr so stdout stays clean.
@@ -43,10 +45,12 @@ for project in "$@"; do
     counts="$(bq query --project_id="$project" --location="$loc" --nouse_legacy_sql --format=json --quiet "
       SELECT
         (SELECT COUNT(*) FROM \`$project\`.\`region-$loc\`.INFORMATION_SCHEMA.TABLES)   AS t,
-        (SELECT COUNT(*) FROM \`$project\`.\`region-$loc\`.INFORMATION_SCHEMA.ROUTINES) AS r" 2>&1)" || {
-      # bq wraps long errors across lines; pull out the missing permission names if any.
-      perms="$(printf '%s' "$counts" | tr -d '\n' | grep -oE "bigquery\.[a-z]+\.[a-zA-Z]+" | sort -u | paste -sd, - || true)"
-      if [ -n "$perms" ]; then reason="missing $perms"; else reason="$(printf '%s' "$counts" | head -1)"; fi
+        (SELECT COUNT(*) FROM \`$project\`.\`region-$loc\`.INFORMATION_SCHEMA.ROUTINES) AS r" 2> "$ERR")" || {
+      # stderr is kept apart so warnings can't break the JSON; on failure look at both
+      # (bq prints most errors to stdout) and pull out the missing permission names if any.
+      msg="$(printf '%s\n' "$counts"; cat "$ERR")"
+      perms="$(printf '%s' "$msg" | tr -d '\n' | grep -oE "bigquery\.[a-z]+\.[a-zA-Z]+" | sort -u | paste -sd, - || true)"
+      if [ -n "$perms" ]; then reason="missing $perms"; else reason="$(printf '%s' "$msg" | grep -m1 . || true)"; fi
       echo "[WARN] cannot count objects in $project:$loc: ${reason:-see bq error} - skipped" >&2
       failed=1
       continue

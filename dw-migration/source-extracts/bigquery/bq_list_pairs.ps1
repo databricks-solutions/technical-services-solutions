@@ -37,22 +37,41 @@ if (-not (Get-Command bq -ErrorAction SilentlyContinue)) {
 # Decode bq's output as UTF-8 (Windows defaults to the OEM code page).
 $prevEncoding = [Console]::OutputEncoding
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+# ... and make bq (a Python program) write UTF-8: on Windows it otherwise uses the ANSI code page
+# (e.g. Windows-1252) and replaces every other character (Korean, em dash, ...) with U+FFFD.
+$prevPyIoEncoding = $env:PYTHONIOENCODING
+$env:PYTHONIOENCODING = 'utf-8'
 
-# Run bq; return @{ Ok; Text }. stderr is merged so error details are kept (bq prints most errors to stdout).
+# Run bq; return @{ Ok; Text; Err }. stdout (Text) and stderr (Err) are kept apart so stderr
+# warnings can't break the JSON; both are used for error messages (bq prints most errors to stdout).
 function Invoke-Bq([string[]]$BqArgs) {
     $ErrorActionPreference = 'Continue'   # native stderr must not become a terminating error in 5.1
-    $out = & bq @BqArgs 2>&1 | ForEach-Object { "$_" }
-    return @{ Ok = ($LASTEXITCODE -eq 0); Text = (@($out) -join "`n") }
+    $all = @(& bq @BqArgs 2>&1)
+    $ok = ($LASTEXITCODE -eq 0)
+    $out = @($all | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" })
+    $err = @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.Exception.Message })
+    return @{ Ok = $ok; Text = ($out -join "`n"); Err = ($err -join "`n") }
 }
 
 # Progress/summary lines go to stderr (like bq_list_pairs.sh), so only pairs reach the output,
 # whether the script is called from PowerShell or from another shell.
 function Write-Info([string]$msg) { [Console]::Error.WriteLine($msg) }
 
+# Parse a bq JSON array. In Windows PowerShell 5.1, ConvertFrom-Json in a pipeline returns an
+# array as a single object, so 5.1 uses JavaScriptSerializer (no input-size limit) instead.
 function ConvertFrom-BqJson([string]$text) {
     $t = $text.Trim()
     if (-not $t) { return @() }
-    return @($t | ConvertFrom-Json)
+    if ($PSVersionTable.PSVersion.Major -ge 6) {
+        $rows = $t | ConvertFrom-Json
+    }
+    else {
+        Add-Type -AssemblyName System.Web.Extensions
+        $s = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+        $s.MaxJsonLength = [int]::MaxValue
+        $rows = $s.DeserializeObject($t)   # object[] of dictionaries; $_.location still works
+    }
+    return $rows   # unrolled; callers wrap in @(...)
 }
 
 function Get-OrdinalSorted([string[]]$items) {
@@ -66,7 +85,7 @@ try {
     if ($All) {
         # Every project visible to the signed-in account in BigQuery (same list as the Console's project picker).
         $res = Invoke-Bq @('ls', '--projects', '--format=json', '--max_results=100000')
-        if (-not $res.Ok) { throw "Cannot list projects: $($res.Text)" }
+        if (-not $res.Ok) { throw "Cannot list projects: $(($res.Text + "`n" + $res.Err).Trim())" }
         $Projects = @(ConvertFrom-BqJson $res.Text | ForEach-Object { $_.projectReference.projectId })
         if ($Projects.Count -eq 0) { throw 'No projects visible to this account in BigQuery' }
         Write-Info "Projects: $($Projects.Count)"
@@ -104,16 +123,17 @@ try {
                                '--format=json', '--quiet', $sql)
             if (-not $res.Ok) {
                 # bq wraps long errors across lines; pull out the missing permission names if any.
-                $flat = $res.Text -replace "`n", ''
+                $msg = ($res.Text + "`n" + $res.Err).Trim()
+                $flat = $msg -replace "`r?`n", ''
                 $perms = Get-OrdinalSorted @([regex]::Matches($flat, 'bigquery\.[a-z]+\.[a-zA-Z]+') | ForEach-Object { $_.Value })
                 if ($perms.Count -gt 0) { $reason = 'missing ' + ($perms -join ',') }
-                else { $reason = ($res.Text -split "`n")[0] }
+                else { $reason = ($msg -split "`r?`n")[0] }
                 if (-not $reason) { $reason = 'see bq error' }
                 Write-Info "[WARN] cannot count objects in ${project}:${loc}: $reason - skipped"
                 $failed = $true
                 continue
             }
-            $c = (ConvertFrom-BqJson $res.Text)[0]
+            $c = @(ConvertFrom-BqJson $res.Text)[0]   # @(): one row comes back as a single object
             $t = [int64]$c.t; $r = [int64]$c.r
             if (($t + $r) -gt 0) {
                 Write-Info "  ${project}:${loc}  ($nDatasets datasets, $t tables/views, $r routines)"
@@ -127,6 +147,7 @@ try {
 }
 finally {
     [Console]::OutputEncoding = $prevEncoding
+    $env:PYTHONIOENCODING = $prevPyIoEncoding
 }
 
 if ($failed) { exit 1 }

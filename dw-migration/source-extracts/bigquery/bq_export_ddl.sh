@@ -11,7 +11,9 @@ command -v bq >/dev/null || { echo "bq CLI not found" >&2; exit 1; }
 command -v jq >/dev/null || { echo "jq not found" >&2; exit 1; }
 export PYTHONIOENCODING=utf-8   # bq is Python: always emit UTF-8 (matters in Git Bash / C locale)
 
-TMP="$(mktemp)"; ERR="$(mktemp)"; REC="$(mktemp)"; trap 'rm -f "$TMP" "$ERR" "$REC"' EXIT
+TMP="$(mktemp)"; ERR="$(mktemp)"; REC="$(mktemp)"; NEW="$(mktemp)"; SEEN="$(mktemp)"
+trap 'rm -f "$TMP" "$ERR" "$REC" "$NEW" "$SEEN"' EXIT
+echo '{"assigned":{},"used":{}}' > "$SEEN"   # file names used so far in this run (see write_rows)
 total=0
 failed=0
 
@@ -38,21 +40,28 @@ run_query() {
 #   safe: characters unsafe in file names -> "_"
 #   Names that differ only in case (Orders / orders) would overwrite each other on
 #   case-insensitive file systems (macOS, Windows): the 2nd, 3rd ... get "__2", "__3" ...
+#   $SEEN carries the names already used across ALL queries of this run, so a clash between
+#   regions (dataset Sales in US, sales in EU) is caught too. A path seen before with the exact
+#   same case (a replicated dataset, listed in both regions) keeps its earlier name.
 write_rows() {  # $1 project
   local project="$1" path label renamed ddl dir last="" n=0
-  jq -j --arg p "$project" '
+  jq --arg p "$project" --slurpfile seen "$SEEN" '
     def safe: gsub("[/\\\\:*?\"<>|]"; "_");
     [ .[] | {
         path: "\($p | safe)/\(.ds | safe)/\(.type | ascii_downcase | gsub(" "; "_"))/\(.name | safe).sql",
         label: "\(.ds).\(.name)",
         ddl: (.ddl // "")
     } ]
-    | group_by(.path | ascii_downcase)
-    | map(sort_by(.path) | to_entries | map(.key as $k |
-        if $k == 0 then .value + {renamed: ""}
-        else .value + {renamed: "1", path: (.value.path | sub("\\.sql$"; "__\($k + 1).sql"))} end))
-    | flatten | sort_by(.path) | .[]
-    | "\(.path)\u0000\(.label)\u0000\(.renamed)\u0000\(.ddl)\u0000"' "$TMP" > "$REC"
+    | sort_by(.path)
+    | reduce .[] as $it ({st: $seen[0], rows: []};
+        (.st.assigned[$it.path] // (. as $s | first(range(1; infinite) as $k
+            | (if $k == 1 then $it.path else ($it.path | sub("\\.sql$"; "__\($k).sql")) end)
+            | select($s.st.used[ascii_downcase] | not)))) as $f
+        | .st.assigned[$it.path] = $f
+        | .st.used[$f | ascii_downcase] = true
+        | .rows += [$it + {path: $f, renamed: (if $f == $it.path then "" else "1" end)}])' "$TMP" > "$NEW"
+  jq -c '.st' "$NEW" > "$SEEN"
+  jq -j '.rows[] | "\(.path)\u0000\(.label)\u0000\(.renamed)\u0000\(.ddl)\u0000"' "$NEW" > "$REC"
 
   # Read from a regular file (not a pipe) so bash reads in blocks, not byte by byte.
   while IFS= read -r -d '' path && IFS= read -r -d '' label && IFS= read -r -d '' renamed \

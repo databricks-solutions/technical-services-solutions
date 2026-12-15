@@ -46,6 +46,9 @@ $env:PYTHONIOENCODING = 'utf-8'
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $total = 0
 $failed = $false
+# File names used so far in this run (see Write-Rows). Ordinal = case-sensitive, unlike @{}.
+$assigned = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
+$used = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
 
 # Lowercase, spaces -> underscores ("BASE TABLE" -> "base_table").
 function Get-Slug([string]$s) { return $s.ToLowerInvariant().Replace(' ', '_') }
@@ -114,20 +117,26 @@ function Write-Rows([string]$project, $rows) {
     }
     # Names that differ only in case (Orders / orders) would overwrite each other on
     # case-insensitive file systems (macOS, Windows): the 2nd, 3rd ... get "__2", "__3" ...
-    $groups = @{}
-    foreach ($it in @($items)) {
-        $key = Get-AsciiLower $it.Path
-        if (-not $groups.ContainsKey($key)) { $groups[$key] = New-Object System.Collections.ArrayList }
-        [void]$groups[$key].Add($it)
-    }
-    foreach ($g in $groups.Values) {
-        if ($g.Count -lt 2) { continue }
-        $sorted = [object[]]$g.ToArray()
-        [Array]::Sort([string[]]@($sorted | ForEach-Object { $_.Path }), $sorted, [StringComparer]::Ordinal)
-        for ($i = 1; $i -lt $sorted.Length; $i++) {
-            $sorted[$i].Path = $sorted[$i].Path -replace '\.sql$', "__$($i + 1).sql"
-            $sorted[$i].Renamed = $true
+    # $script:assigned / $script:used span ALL queries of this run, so a clash between regions
+    # (dataset Sales in US, sales in EU) is caught too. A path seen before with the exact same
+    # case (a replicated dataset, listed in both regions) keeps its earlier name.
+    $items = [object[]]@($items)
+    [Array]::Sort([string[]]@($items | ForEach-Object { $_.Path }), $items, [StringComparer]::Ordinal)
+    foreach ($it in $items) {
+        if ($script:assigned.ContainsKey($it.Path)) {
+            $final = $script:assigned[$it.Path]
         }
+        else {
+            $final = $it.Path
+            $k = 1
+            while ($script:used.Contains((Get-AsciiLower $final))) {
+                $k++
+                $final = $it.Path -replace '\.sql$', "__$k.sql"
+            }
+            $script:assigned[$it.Path] = $final
+            [void]$script:used.Add((Get-AsciiLower $final))
+        }
+        if ($final -cne $it.Path) { $it.Path = $final; $it.Renamed = $true }
     }
 
     $n = 0

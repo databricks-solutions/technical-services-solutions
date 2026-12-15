@@ -80,12 +80,34 @@ function Get-OrdinalSorted([string[]]$items) {
     return $a
 }
 
+# Why a bq call failed; bq prints most errors to stdout and wraps them at ~80 columns.
+# Gives the missing permission names if any, else the first error-looking paragraph (so a gcloud
+# WARNING on stderr isn't shown instead) joined into one line.
+function Get-BqReason($res) {
+    $msg = ($res.Text + "`n`n" + $res.Err).Trim()
+    $flat = $msg -replace "`r?`n", ''
+    $perms = Get-OrdinalSorted @([regex]::Matches($flat, 'bigquery\.[a-z]+\.[a-zA-Z]+') | ForEach-Object { $_.Value })
+    if ($perms.Count -gt 0) { return 'missing ' + ($perms -join ',') }
+    # paragraph = the matching line plus the lines after it, up to the next blank line
+    $lines = @($msg -split "`r?`n")
+    foreach ($re in @('error|denied|not found|invalid', '\S')) {
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match $re) {
+                $para = @($lines[$i])
+                for ($k = $i + 1; $k -lt $lines.Count -and $lines[$k].Trim(); $k++) { $para += $lines[$k] }
+                return ($para -join ' ')
+            }
+        }
+    }
+    return 'see bq error'
+}
+
 $failed = $false
 try {
     if ($All) {
         # Every project visible to the signed-in account in BigQuery (same list as the Console's project picker).
         $res = Invoke-Bq @('ls', '--projects', '--format=json', '--max_results=100000')
-        if (-not $res.Ok) { throw "Cannot list projects: $(($res.Text + "`n" + $res.Err).Trim())" }
+        if (-not $res.Ok) { throw "Cannot list projects: $(Get-BqReason $res)" }
         $Projects = @(ConvertFrom-BqJson $res.Text | ForEach-Object { $_.projectReference.projectId })
         if ($Projects.Count -eq 0) { throw 'No projects visible to this account in BigQuery' }
         Write-Info "Projects: $($Projects.Count)"
@@ -102,7 +124,7 @@ try {
         # 1. Dataset locations.
         $res = Invoke-Bq @('ls', "--project_id=$project", '--datasets', '--format=json', '--max_results=100000')
         if (-not $res.Ok) {
-            Write-Info "[WARN] cannot list datasets in $project (check the project ID and bigquery.datasets.get)"
+            Write-Info "[WARN] cannot list datasets in ${project}: $(Get-BqReason $res) - skipped"
             $failed = $true
             continue
         }
@@ -122,14 +144,7 @@ try {
             $res = Invoke-Bq @('query', "--project_id=$project", "--location=$loc", '--nouse_legacy_sql',
                                '--format=json', '--quiet', $sql)
             if (-not $res.Ok) {
-                # bq wraps long errors across lines; pull out the missing permission names if any.
-                $msg = ($res.Text + "`n" + $res.Err).Trim()
-                $flat = $msg -replace "`r?`n", ''
-                $perms = Get-OrdinalSorted @([regex]::Matches($flat, 'bigquery\.[a-z]+\.[a-zA-Z]+') | ForEach-Object { $_.Value })
-                if ($perms.Count -gt 0) { $reason = 'missing ' + ($perms -join ',') }
-                else { $reason = ($msg -split "`r?`n")[0] }
-                if (-not $reason) { $reason = 'see bq error' }
-                Write-Info "[WARN] cannot count objects in ${project}:${loc}: $reason - skipped"
+                Write-Info "[WARN] cannot count objects in ${project}:${loc}: $(Get-BqReason $res) - skipped"
                 $failed = $true
                 continue
             }

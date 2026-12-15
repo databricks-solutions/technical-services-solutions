@@ -11,9 +11,31 @@ command -v bq >/dev/null || { echo "bq CLI not found" >&2; exit 1; }
 command -v jq >/dev/null || { echo "jq not found" >&2; exit 1; }
 export PYTHONIOENCODING=utf-8   # bq is Python: always emit UTF-8 (matters in Git Bash / C locale)
 
+ERR="$(mktemp)"; trap 'rm -f "$ERR"' EXIT   # bq stderr, kept apart so warnings can't break the JSON
+
+# Why a bq call failed, from its stdout ($1) and stderr ($ERR); bq prints most errors to stdout
+# and wraps them at ~80 columns. Gives the missing permission names if any, else the first
+# error-looking paragraph (so a gcloud WARNING on stderr isn't shown instead) joined into one line.
+reason() {
+  local msg perms r
+  msg="$(printf '%s\n\n' "$1"; cat "$ERR")"
+  perms="$(printf '%s' "$msg" | tr -d '\n' | grep -oE "bigquery\.[a-z]+\.[a-zA-Z]+" | sort -u | paste -sd, - || true)"
+  if [ -n "$perms" ]; then echo "missing $perms"; return; fi
+  # paragraph = the matching line plus the lines after it, up to the next blank line
+  para() { printf '%s\n' "$msg" | awk -v re="$1" '
+    !s && tolower($0) ~ re { s = 1; out = $0; next }
+    s { if ($0 ~ /^[[:space:]]*$/) exit; out = out " " $0 }
+    END { if (out != "") print out }'; }
+  r="$(para 'error|denied|not found|invalid')"
+  [ -n "$r" ] || r="$(para '[^[:space:]]')"
+  echo "${r:-see bq error}"
+}
+
 if [ "${1:-}" = "--all" ]; then
   # Every project visible to the signed-in account in BigQuery (same list as the Console's project picker).
-  projects="$(bq ls --projects --format=json --max_results=100000 | jq -r '.[].projectReference.projectId')"
+  json="$(bq ls --projects --format=json --max_results=100000 2> "$ERR")" || {
+    echo "Cannot list projects: $(reason "$json")" >&2; exit 1; }
+  projects="$(printf '%s' "${json:-[]}" | jq -r '.[].projectReference.projectId')"
   [ -n "$projects" ] || { echo "No projects visible to this account in BigQuery" >&2; exit 1; }
   echo "Projects: $(echo "$projects" | wc -l | tr -d ' ')" >&2
   # shellcheck disable=SC2086
@@ -24,12 +46,11 @@ elif [ $# -eq 0 ]; then
   set -- "$current"
 fi
 
-ERR="$(mktemp)"; trap 'rm -f "$ERR"' EXIT
 failed=0
 for project in "$@"; do
   # 1. Dataset locations. Progress and errors go to stderr so stdout stays clean.
-  json="$(bq ls --project_id="$project" --datasets --format=json --max_results=100000)" || {
-    echo "[WARN] cannot list datasets in $project (check the project ID and bigquery.datasets.get)" >&2
+  json="$(bq ls --project_id="$project" --datasets --format=json --max_results=100000 2> "$ERR")" || {
+    echo "[WARN] cannot list datasets in $project: $(reason "$json") - skipped" >&2
     failed=1
     continue
   }
@@ -46,12 +67,7 @@ for project in "$@"; do
       SELECT
         (SELECT COUNT(*) FROM \`$project\`.\`region-$loc\`.INFORMATION_SCHEMA.TABLES)   AS t,
         (SELECT COUNT(*) FROM \`$project\`.\`region-$loc\`.INFORMATION_SCHEMA.ROUTINES) AS r" 2> "$ERR")" || {
-      # stderr is kept apart so warnings can't break the JSON; on failure look at both
-      # (bq prints most errors to stdout) and pull out the missing permission names if any.
-      msg="$(printf '%s\n' "$counts"; cat "$ERR")"
-      perms="$(printf '%s' "$msg" | tr -d '\n' | grep -oE "bigquery\.[a-z]+\.[a-zA-Z]+" | sort -u | paste -sd, - || true)"
-      if [ -n "$perms" ]; then reason="missing $perms"; else reason="$(printf '%s' "$msg" | grep -m1 . || true)"; fi
-      echo "[WARN] cannot count objects in $project:$loc: ${reason:-see bq error} - skipped" >&2
+      echo "[WARN] cannot count objects in $project:$loc: $(reason "$counts") - skipped" >&2
       failed=1
       continue
     }

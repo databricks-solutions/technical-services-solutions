@@ -1,6 +1,6 @@
 # Source extracts
 
-Offline extractors that write **local `.sql` files** in the layout Databricks Lakebridge Analyzer expects.
+Offline extractors that write **local `.sql` files** in the layout Databricks Lakebridge Analyzer/Genie Migrate expects.
 
 Run them on a **laptop or jump host** with network access to the source platform. Do **not** run them in Databricks.
 

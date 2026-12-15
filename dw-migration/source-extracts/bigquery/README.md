@@ -1,4 +1,4 @@
-# BigQuery DDL export for Lakebridge
+# BigQuery DDL export for Lakebridge/Genie Migrate
 
 These scripts export the code (DDL) of your BigQuery objects as **one UTF-8 `.sql` file per object**. Use the output as the code input for a Lakebridge / Genie Migrate assessment or conversion.
 

@@ -24,3 +24,4 @@ Notes:
 - VPCs in other AWS accounts: authorize and associate them with the two zones separately.
 - If stack 02 returns `ncc_s3_bucket_policy_statement`, **merge** it into the listed bucket policies yourself.
 - The archive bucket has `prevent_destroy` and Object Lock. Start with `GOVERNANCE` mode until retention is agreed.
+  For dev/test teardown, delete its `lifecycle` block in `kms_and_archive.tf`, run `terraform apply`, then `terraform destroy`.

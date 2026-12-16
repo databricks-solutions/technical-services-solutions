@@ -14,6 +14,10 @@ No AWS credentials. See [../README.md](../README.md) for the full run order.
   `USE CATALOG` + `CREATE SCHEMA` on the storage and target catalogs; `CREATE CATALOG` if `lakebase_uc_catalog_name` is set.
 - Source tables have a `PRIMARY KEY` and Change Data Feed (for TRIGGERED / CONTINUOUS). No null bytes in strings.
 - The storage catalog is a regular UC catalog (not a Lakebase catalog) where the SP can create tables.
+- The SP can authenticate against **both WS1 and WS2** when this stack runs, even if nothing in WS1 changes. The
+  `ws1` provider runs the UC bindings, grants and schemas; an expired or missing WS1 session makes those fail with
+  errors that don't look like auth errors. Check both first, for example `databricks current-user me --profile <ws1>`
+  and the same for WS2.
 
 ```bash
 cp terraform.tfvars.example terraform.tfvars   # paste stack 02's workspace_id / workspace_url
@@ -27,3 +31,5 @@ terraform init && terraform apply
   serverless network policy, allow that bucket, or the initial load fails with an S3 `Connection reset`
   ("SNI not allowed by network policy").
 - After WS2's public access is blocked, run this stack from a network that reaches WS2 privately.
+- **Teardown:** the Lakebase project has `prevent_destroy = true`, so `terraform destroy` fails with a hard error.
+  For dev/test, delete the `lifecycle` block in `lakebase.tf`, run `terraform apply`, then `terraform destroy`.

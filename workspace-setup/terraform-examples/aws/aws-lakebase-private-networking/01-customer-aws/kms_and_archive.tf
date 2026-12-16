@@ -73,6 +73,8 @@ resource "aws_s3_bucket" "compliance_archive" {
   bucket              = local.archive_bucket_name
   object_lock_enabled = true
 
+  # Protects the compliance archive. For dev/test teardown, remove this block and run `terraform apply`
+  # before `terraform destroy`. Object Lock retention can still block deleting locked objects.
   lifecycle {
     prevent_destroy = true
   }

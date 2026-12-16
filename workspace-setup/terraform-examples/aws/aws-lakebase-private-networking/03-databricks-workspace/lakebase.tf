@@ -21,6 +21,8 @@ resource "databricks_postgres_project" "this" {
     }
   }
 
+  # Protects production data. For dev/test teardown, remove this block and run `terraform apply`
+  # before `terraform destroy`, or destroy fails with "Instance cannot be destroyed".
   lifecycle {
     prevent_destroy = true
   }

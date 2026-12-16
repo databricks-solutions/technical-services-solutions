@@ -51,6 +51,10 @@ nslookup <lakebase_host>; nc -vz <lakebase_host> 5432
 ```
 After step 7, the same `curl` from the internet must fail.
 
+**Teardown (dev/test):** the Lakebase project (stack 03) and the compliance archive bucket (stack 01) use
+`prevent_destroy = true`, so `terraform destroy` fails until you remove those `lifecycle` blocks and run `terraform apply`.
+Destroy in reverse order: 03, then 02, then 01.
+
 Not covered by Terraform: TGW route tables and app-VPC routes, cross-account DNS zone associations and corporate DNS
 forwarders (network team), SSO / SCIM (account level), model serving, orchestration jobs and telemetry export (use DABs),
 and load and failover testing.

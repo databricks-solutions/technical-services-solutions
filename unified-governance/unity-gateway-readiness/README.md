@@ -44,7 +44,7 @@ To test a service principal, run the notebook as a job with **Run as** set to th
 |---|---|
 | 1. Platform | Metastore, cloud, region, GovCloud exclusion, caller identity and admin roles, gateway API reachability |
 | 2. Model catalog | Each target model has a model service, live destinations, supported APIs, rate limits, inference table |
-| 3. Access | `system` / `system.ai` / per-service grants for `account users` and an optional principal |
+| 3. Access | Catalog, schema, and per-service grants on each target for `account users` and an optional principal |
 | 4. Invocation | Live call on each declared Chat Completions, Responses, and Anthropic Messages API (other API types are listed as INFO), streaming, `ai_query`, optional parallel burst to surface 429s |
 | 5. Azure ADI Services | On Azure Databricks, which targets are delivered through ADI, and live proof that ADI is enabled |
 | 6. Custom services | `CREATE SERVICE` on a schema, optional create, query, delete round trip, provider and MCP inventory |
@@ -63,7 +63,7 @@ To test a service principal, run the notebook as a job with **Run as** set to th
 ## Limitations
 
 - Budgets, cross-geography routing, the ADI Services toggle, and service policies have no workspace API. They are reported as `MANUAL` items.
-- With `run_invocation_probes = no`, nothing proves access, so the verdict is `NOT VERIFIED` instead of `READY`.
+- `READY` needs a passing live call on every target. With `run_invocation_probes = no`, or when a target declares only API types the notebook does not probe, nothing proves access, so the verdict is `NOT VERIFIED` instead of `READY`.
 - Usage, spend, and billing queries filter to the running workspace's `workspace_id`, so traffic from other workspaces in the account is not counted.
 - Usage table ingestion can lag 20 minutes or more, so the probe-ingestion check returns `WARN` on timeout, not `FAIL`.
 - Effective-permission reads do not always reflect grants inherited through nested group membership. The live probes are the authoritative access test for the running identity.

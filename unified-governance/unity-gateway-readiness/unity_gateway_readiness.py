@@ -57,7 +57,7 @@
 # MAGIC |---|---|
 # MAGIC | 1. Platform | Unity Catalog metastore, cloud, region, GovCloud exclusion, caller identity, gateway API reachability |
 # MAGIC | 2. Model catalog | Each target model has a model service, live destinations, supported APIs, rate limits, inference table |
-# MAGIC | 3. Access | `system` / `system.ai` / per-service grants for `account users` and an optional principal |
+# MAGIC | 3. Access | Catalog, schema, and per-service grants on each target for `account users` and an optional principal |
 # MAGIC | 4. Invocation | Live call on each declared Chat Completions, Responses, and Anthropic Messages API (other API types are listed as INFO), streaming, `ai_query`, optional parallel burst |
 # MAGIC | 5. Azure ADI Services | On Azure Databricks: which targets are delivered through ADI, and whether ADI is activated (live proof) |
 # MAGIC | 6. Custom services | `CREATE SERVICE` on a schema, optional create, query, delete round trip, provider and MCP services |
@@ -80,7 +80,7 @@
 # MAGIC |---|---|
 # MAGIC | `target_models` | Comma-separated model services. A bare name such as `gpt-6-astra` is read as `system.ai.gpt-6-astra`. Custom services use `catalog.schema.name`. The defaults are examples. Replace them with the models the customer will use, because a target that is not in `system.ai` for this workspace is a FAIL |
 # MAGIC | `principal_to_check` | A group, user, or service principal application id. Section 3 reports its effective grants |
-# MAGIC | `run_invocation_probes` | `no` skips all live calls. Sections 4, 5, and 7 then cannot prove access, and the verdict is `NOT VERIFIED` instead of `READY` |
+# MAGIC | `run_invocation_probes` | `no` skips all live calls. Sections 4, 5, and 7 then cannot prove access, and the verdict is `NOT VERIFIED` instead of `READY`. With probes on, a target whose declared API types are all unprobed also gives `NOT VERIFIED` |
 # MAGIC | `burst_requests` | Sends N parallel requests per model to surface 429 rate limiting. 0 skips it. Maximum 20, because `system.ai` service-level limits are shared by every caller |
 # MAGIC | `test_schema` | `catalog.schema` where the customer will create custom model services. Blank skips section 6 |
 # MAGIC | `create_test_service` | `yes` creates a temporary model service in `test_schema`, queries it, then deletes it |
@@ -149,7 +149,11 @@ def normalize_model(name):
     name = name.strip()
     if not NAME_RE.match(name):
         raise ValueError(f"Invalid service name {name!r}. Use catalog.schema.name with letters, digits, '_', '-', and '.' only.")
-    return name if "." in name else f"system.ai.{name}"
+    if "." not in name:
+        return f"system.ai.{name}"
+    if name.count(".") != 2 or "" in name.split("."):
+        raise ValueError(f"Invalid service name {name!r}. Use a bare name such as gpt-6-astra, or a full catalog.schema.name.")
+    return name
 
 
 def quote_name(name):
@@ -309,6 +313,24 @@ def api(method, path, query=None, body=None):
         return True, w.api_client.do(method, path, query=query, body=body)
     except Exception as e:
         return False, str(e)
+
+
+def list_paged(path, key, parent, view="FULL"):
+    """List every item under a parent schema, following next_page_token."""
+    items, token = [], None
+    while True:
+        q = {"parent": parent}
+        if view:
+            q["view"] = view
+        if token:
+            q["page_token"] = token
+        ok, resp = api("GET", f"/api/2.1/unity-catalog/{path}", query=q)
+        if not ok:
+            raise RuntimeError(resp)
+        items += resp.get(key, [])
+        token = resp.get("next_page_token")
+        if not token:
+            return items
 
 
 def gateway_post(path, body, extra_headers=None, stream=False, timeout=180):
@@ -531,25 +553,10 @@ render_section("1 Platform", "1. Platform prerequisites")
 # COMMAND ----------
 
 
-def list_model_services(parent):
-    services, token = [], None
-    while True:
-        q = {"parent": parent, "view": "FULL"}
-        if token:
-            q["page_token"] = token
-        ok, resp = api("GET", "/api/2.1/unity-catalog/model-services", query=q)
-        if not ok:
-            raise RuntimeError(resp)
-        services += resp.get("model_services", [])
-        token = resp.get("next_page_token")
-        if not token:
-            return services
-
-
 SERVICES = {}
 for parent in sorted({"schemas/" + m.rsplit(".", 1)[0] for m in TARGET_MODELS}):
     try:
-        for s in list_model_services(parent):
+        for s in list_paged("model-services", "model_services", parent):
             SERVICES[s["name"].removeprefix("model-services/")] = s
     except Exception as e:
         record("2 Catalog", f"List model services in {parent}", "FAIL", e, "Caller needs USE CATALOG and USE SCHEMA on the parent.")
@@ -595,7 +602,7 @@ render_section("2 Catalog", "2. Model catalog")
 # MAGIC %md
 # MAGIC ## 3. Access
 # MAGIC Reads **effective** Unity Catalog permissions (direct plus inherited from catalog and schema) for the privileges a caller needs:
-# MAGIC `USE CATALOG` on `system`, `USE SCHEMA` on `system.ai`, and `EXECUTE` on each model service.
+# MAGIC `USE CATALOG` on each target's catalog (`system` for `system.ai` models), `USE SCHEMA` on its schema, and `EXECUTE` on each model service.
 # MAGIC
 # MAGIC Model services use definer's rights. The gateway checks the **owner's** access to the underlying model, so a caller only needs `EXECUTE` on the service itself.
 # MAGIC
@@ -618,7 +625,8 @@ def effective(securable_type, full_name, principal):
 
 
 def check_principal(principal, label):
-    checks = [("catalog", "system", {"USE_CATALOG"}), ("schema", "system.ai", {"USE_SCHEMA"})]
+    checks = [("catalog", c, {"USE_CATALOG"}) for c in sorted({m.split(".")[0] for m in AVAILABLE})]
+    checks += [("schema", sch, {"USE_SCHEMA"}) for sch in sorted({m.rsplit(".", 1)[0] for m in AVAILABLE})]
     checks += [("model_service", m, {"EXECUTE"}) for m in AVAILABLE]
     for stype, name, needed in checks:
         privs, err = effective(stype, name, principal)
@@ -683,7 +691,10 @@ def probe(model, api_type):
         r = gateway_post(path, body_fn(model), headers)
         ms = int((time.time() - t0) * 1000)
         if r.status_code == 200:
-            usage = r.json().get("usage", {})
+            try:
+                usage = r.json().get("usage") or {}
+            except ValueError:
+                usage = {}
             PROBE_ROWS.append({"model": model, "api_type": api_type, "status_code": 200, "latency_ms": ms, "error": ""})
             tin = usage.get("prompt_tokens", usage.get("input_tokens", "?"))
             tout = usage.get("completion_tokens", usage.get("output_tokens", "?"))
@@ -819,7 +830,7 @@ NOT_ADI = ("gpt-oss-",)  # open-weight models served natively
 
 def adi_family(model):
     """Return the ADI family prefix for a model service, using its destination model when it is a custom service."""
-    names = [model.rsplit(".", 1)[-1]]
+    names = [model.rsplit(".", 1)[-1].removeprefix("databricks-")]
     for d in (SERVICES.get(model) or {}).get("config", {}).get("routing", {}).get("destinations", []):
         # The destination name is a free label on custom services, so prefer the routed model and fall back to the name.
         routed = (d.get("pay_per_token_config") or {}).get("model") or d.get("name", "")
@@ -908,13 +919,11 @@ else:
         )
 
     for kind, path in [("model provider services", "model-provider-services"), ("MCP services", "mcp-services"), ("model services", "model-services")]:
-        ok, resp = api("GET", f"/api/2.1/unity-catalog/{path}", query={"parent": f"schemas/{TEST_SCHEMA}"})
-        if ok:
-            key = path.replace("-", "_")
-            names = [x["name"] for x in resp.get(key, [])]
+        try:
+            names = [x["name"] for x in list_paged(path, path.replace("-", "_"), f"schemas/{TEST_SCHEMA}", view=None)]
             record("6 Custom services", f"Existing {kind} in {TEST_SCHEMA}", "INFO", f"{len(names)}: {', '.join(names)[:500]}")
-        else:
-            record("6 Custom services", f"Inventory of {kind} in {TEST_SCHEMA}", "WARN", resp)
+        except Exception as e:
+            record("6 Custom services", f"Inventory of {kind} in {TEST_SCHEMA}", "WARN", e)
 
     if CREATE_TEST_SERVICE:
         # The temp service is queried with Chat Completions, so its destination must have passed that API.
@@ -941,22 +950,30 @@ else:
                     "traffic_percentage": 100,
                 }]}},
             }
-            created = False
+            # uncertain stays True until the create returns a clear answer, so an interrupt or a client timeout still gets a checked DELETE.
+            created, uncertain = False, True
             try:
-                created, resp = api("POST", "/api/2.1/unity-catalog/model-services", query={"parent": f"schemas/{TEST_SCHEMA}", "model_service_id": svc_id}, body=body)
+                try:
+                    w.api_client.do("POST", "/api/2.1/unity-catalog/model-services", query={"parent": f"schemas/{TEST_SCHEMA}", "model_service_id": svc_id}, body=body)
+                    created, uncertain = True, False
+                except Exception as e:
+                    resp = str(e)
+                    uncertain = isinstance(e, (requests.Timeout, requests.ConnectionError, TimeoutError)) or "timed out" in resp.lower()
                 if not created:
                     record("6 Custom services", "Create temp model service", "FAIL", resp, "Requires CREATE SERVICE on the schema and EXECUTE on the destination model.")
                 else:
                     record("6 Custom services", "Create temp model service", "PASS", f"{fqn} -> {dest}")
                     path, body_fn, _ = API_PROBES[CHAT]
                     code, text = None, ""
-                    for attempt in range(12):
+                    attempts = 12
+                    for attempt in range(attempts):
                         try:
                             r = gateway_post(path, body_fn(fqn))
                             code, text = r.status_code, r.text
                         except requests.RequestException as e:
                             code, text = None, str(e)
-                        if code == 200:
+                        # Only retry while the new service and its grants propagate, or on a network error. A 400 will not recover.
+                        if code not in (None, 401, 403, 404) or attempt == attempts - 1:
                             break
                         time.sleep(10)
                     if code == 200:
@@ -968,7 +985,8 @@ else:
                         record("6 Custom services", "Query temp model service", "FAIL", f"{what}: {text[:300]}", fix)
             finally:
                 # Always delete: a create that timed out on the client, or an interrupt, can still leave the service behind.
-                # A 404 means there is nothing to clean up.
+                # A 404 means there is nothing to clean up. After a create that clearly failed, a DELETE error (for example
+                # PermissionDenied for a caller without CREATE SERVICE) is about a service that does not exist, so it is not recorded.
                 try:
                     w.api_client.do("DELETE", f"/api/2.1/unity-catalog/model-services/{fqn}")
                     deleted, resp_d = True, fqn if created else f"{fqn} (left behind by the failed create)"
@@ -976,7 +994,7 @@ else:
                     deleted, resp_d = None, f"{fqn} not found"
                 except Exception as e:
                     deleted, resp_d = False, str(e)
-                if created or deleted is not None:
+                if deleted or created or (deleted is False and uncertain):
                     record("6 Custom services", "Delete temp model service", "FAIL" if deleted is False else "PASS", resp_d, f"Delete {fqn} manually." if deleted is False else "")
     else:
         record("6 Custom services", "Temp model service round trip", "SKIP", "create_test_service = no")
@@ -1004,21 +1022,6 @@ render_section("6 Custom services", "6. Custom model services")
 # COMMAND ----------
 
 MCP_PROTOCOL_VERSION = "2025-06-18"
-
-
-def list_mcp_services(parent):
-    out, token = [], None
-    while True:
-        q = {"parent": parent, "view": "FULL"}
-        if token:
-            q["page_token"] = token
-        ok, resp = api("GET", "/api/2.1/unity-catalog/mcp-services", query=q)
-        if not ok:
-            raise RuntimeError(resp)
-        out += resp.get("mcp_services", [])
-        token = resp.get("next_page_token")
-        if not token:
-            return out
 
 
 def mcp_post(fqn, body, session_id=None):
@@ -1103,7 +1106,7 @@ MCP_SERVICES = {}
 mcp_parents = {"schemas/system.ai"} | {"schemas/" + m.rsplit(".", 1)[0] for m in TARGET_MCP}
 for parent in sorted(mcp_parents):
     try:
-        for x in list_mcp_services(parent):
+        for x in list_paged("mcp-services", "mcp_services", parent):
             MCP_SERVICES[x["name"].removeprefix("mcp-services/")] = x
     except Exception as e:
         record("7 MCP", f"List MCP services in {parent}", "WARN", e, "Grant USE CATALOG and USE SCHEMA on the parent to see its MCP services.")
@@ -1118,7 +1121,7 @@ for fqn in TARGET_MCP:
         record("7 MCP", "MCP service exists", "FAIL", "No MCP service with this name is visible",
                "Register the MCP service, or grant USE CATALOG and USE SCHEMA on its catalog and schema.", model=fqn)
         continue
-    record("7 MCP", "MCP service exists", "PASS", x.get("comment", "")[:200] or "registered", model=fqn)
+    record("7 MCP", "MCP service exists", "PASS", (x.get("comment") or "")[:200] or "registered", model=fqn)
     cfg = x.get("config", {}) or {}
     conn = (cfg.get("source_connection") or {}).get("name")
     is_system = fqn.startswith("system.ai.")
@@ -1350,7 +1353,7 @@ try:
                coalesce(sum(CASE WHEN lp.pricing.default IS NULL THEN u.usage_quantity END), 0) AS unpriced_dbus
         FROM system.billing.usage u
         LEFT JOIN system.billing.list_prices lp
-          ON u.sku_name = lp.sku_name AND u.cloud = lp.cloud AND u.usage_unit = lp.usage_unit
+          ON u.sku_name = lp.sku_name AND u.cloud = lp.cloud AND u.usage_unit = lp.usage_unit AND lp.currency_code = 'USD'
          AND u.usage_start_time >= lp.price_start_time
          AND (lp.price_end_time IS NULL OR u.usage_start_time < lp.price_end_time)
         WHERE u.workspace_id = '{WORKSPACE_ID}'
@@ -1361,10 +1364,10 @@ try:
     spend[["dbus", "list_cost", "unpriced_dbus"]] = spend[["dbus", "list_cost", "unpriced_dbus"]].astype(float)
     total = float(spend.list_cost.fillna(0).sum()) if len(spend) else 0.0
     record("9 Cost controls", f"Spend by model service, last {LOOKBACK_DAYS}d", "INFO",
-           f"{len(spend)} service(s), {float(spend.dbus.sum()) if len(spend) else 0:,.1f} DBUs, {total:,.2f} at list price before discounts"
+           f"{len(spend)} service(s), {float(spend.dbus.sum()) if len(spend) else 0:,.1f} DBUs, {total:,.2f} USD at list price before discounts"
            + (f", {float(spend.unpriced_dbus.sum()):,.1f} DBUs had no list price match" if len(spend) and spend.unpriced_dbus.sum() else ""))
     if len(spend):
-        render_df(spend, f"Unity Gateway spend on target models in this workspace, last {LOOKBACK_DAYS} days", "From system.billing.usage joined to system.billing.list_prices. List price, before discounts.")
+        render_df(spend, f"Unity Gateway spend on target models in this workspace, last {LOOKBACK_DAYS} days", "From system.billing.usage joined to system.billing.list_prices. USD list price, before discounts.")
 except Exception as e:
     record("9 Cost controls", f"Spend by model service, last {LOOKBACK_DAYS}d", "FAIL", str(e).splitlines()[0][:400],
            "Grant SELECT on system.billing.usage and system.billing.list_prices to the team that tracks spend.")
@@ -1396,7 +1399,8 @@ render_section("9 Cost controls", "9. Cost controls")
 # MAGIC %md
 # MAGIC ## 10. Manual checks and scorecard
 # MAGIC These account-level controls have no workspace API, so they are listed as MANUAL for the admin to confirm.
-# MAGIC The verdict is **READY** only when no check FAILs. WARN and MANUAL rows still need review before the commit decision.
+# MAGIC The verdict is **READY** only when no check FAILs and every target answered at least one live call. With no FAIL but a target that no live call proved, the verdict is **NOT VERIFIED**.
+# MAGIC WARN and MANUAL rows still need review before the commit decision.
 
 # COMMAND ----------
 
@@ -1414,7 +1418,9 @@ results["_o"] = results.status.map(STATUS_ORDER.index)
 results["_s"] = results.section.str.split(" ").str[0].astype(int)
 results = results.sort_values(["_o", "_s"]).drop(columns=["_o", "_s"])
 blocking = [r for r in RESULTS if r["status"] == "FAIL"]
-verdict = "NOT READY" if blocking else ("READY" if RUN_PROBES else "NOT VERIFIED")
+proven = {p["model"] for p in PROBE_ROWS if p["status_code"] == 200}
+unproven = [m for m in TARGET_MODELS if m not in proven]
+verdict = "NOT READY" if blocking else ("READY" if RUN_PROBES and not unproven else "NOT VERIFIED")
 
 # Model-level checks collapse into short matrix columns, in reading order.
 MATRIX_COLUMNS = [
@@ -1466,7 +1472,10 @@ banner_bg = {"READY": "#0ca30c", "NOT VERIFIED": "#fab219"}.get(verdict, "#d03b3
 banner_icon = {"READY": "✓", "NOT VERIFIED": "!"}.get(verdict, "✕")
 summary_line = {
     "READY": "No blocking failures. Review the warnings and manual items before the commit decision.",
-    "NOT VERIFIED": "No blocking failures, but live probes were off, so access is not proven. Re-run with run_invocation_probes = yes.",
+    "NOT VERIFIED": (
+        f"No blocking failures, but no live call passed for {', '.join(m.removeprefix('system.ai.') for m in unproven)}, so access is not proven."
+        if RUN_PROBES else "No blocking failures, but live probes were off, so access is not proven. Re-run with run_invocation_probes = yes."
+    ),
 }.get(verdict, f"{len(blocking)} blocking failure(s). Fix them, then re-run.")
 tiles = "".join(
     f'<div class="tile"><div class="v">{c[s]}</div><div class="l">{badge(s, "")} {STATUS_STYLE[s][3]}</div></div>'

@@ -163,6 +163,11 @@
   kind: "Bash + PowerShell scripts"
   path: "dw-migration/source-extracts/bigquery"
 
+- slug: genie-migrate-custom-skills
+  name: "Genie Migrate Custom Skills"
+  kind: "Agent skill template + prompts"
+  path: "dw-migration/custom-skills"
+
 - slug: dw-migration-utf8-conversion
   name: "DW Migration UTF-8 Conversion"
   kind: "Bash + PowerShell scripts"

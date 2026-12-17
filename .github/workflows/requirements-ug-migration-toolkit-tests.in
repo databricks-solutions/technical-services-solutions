@@ -1,0 +1,11 @@
+# Input for requirements-ug-migration-toolkit-tests.txt (the hash-locked file CI installs).
+# Runtime deps come from unified-governance/unity-gateway-migration-toolkit/app/requirements.txt; this adds test-only deps
+# (httpx is what FastAPI's TestClient uses).
+# Regenerate from the repo root after changing either file:
+#   uv pip compile unified-governance/unity-gateway-migration-toolkit/app/requirements.txt \
+#     .github/workflows/requirements-ug-migration-toolkit-tests.in \
+#     --generate-hashes --exclude-newer 2026-12-01T00:00:00Z \
+#     --python-version 3.12 --python-platform x86_64-manylinux_2_28 \
+#     -o .github/workflows/requirements-ug-migration-toolkit-tests.txt
+pytest>=8.0.0,<10.0.0
+httpx>=0.27.0,<1.0.0

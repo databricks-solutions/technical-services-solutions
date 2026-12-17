@@ -8,7 +8,7 @@ migration agent), and estimates the automation uplift from applying
 
 It **does not convert anything** — no datasets, no widgets, no dashboards are created.
 
-**Current version**: 2.0.0 — see [CHANGELOG.md](CHANGELOG.md).
+**Current version**: 2.0.1 — see [CHANGELOG.md](CHANGELOG.md).
 
 > [!CAUTION]
 > Results are produced by an LLM-based agent under active development and are

@@ -8,3 +8,8 @@ Solutions and accelerators for migrating business intelligence and analytics wor
   single self-contained HTML migration map: every workbook routed to the Databricks AI/BI asset that
   replaces it (Lakeview dashboard / Genie space / App / SQL Alert), the mirror view, and a Metric
   View blueprint for the shared semantic layer.
+- **[Assessment skills](./Assessment%20skills/)** — Genie Code skills that profile Power BI
+  (`.pbit` / `.tmdl`) and Tableau (`.twb` / `.twbx` / `.tds` / `.tdsx`) files and produce a
+  read-only Migration Assessment Report: what `/importBI` can convert automatically, what needs a
+  workaround or manual work, and the extra automation available from
+  [uc-semantics-patterns](https://github.com/databricks-solutions/uc-semantics-patterns).

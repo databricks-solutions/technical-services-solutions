@@ -8,6 +8,21 @@ Entries are newest first.
 
 ---
 
+## 2.0.1 — 2026-12-17
+
+Documentation only; `SKILL.md` is unchanged.
+
+- **GitHub connectivity checklist** linked from the README. *Why:* when the
+  patterns repo couldn't be read, the Uplift section showed "Pattern repo
+  unavailable" and users had no checklist of what to set up.
+- **How to read the report** section added to the README, with two example
+  outputs (Migration Assessment and 🔧 Manual Adjustment Report) for a sample
+  sales report. The Output section now only describes what is produced, so the
+  two sections don't repeat each other. *Why:* new users didn't know which
+  sections to read first or what the numbers mean.
+
+---
+
 ## 2.0.0 — 2026-10-27
 
 - **Bulk runs report per file and per portfolio.** A Migration Summary Report

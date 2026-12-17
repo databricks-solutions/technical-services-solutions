@@ -1,0 +1,40 @@
+# Run by: customer AWS / network team, with AWS credentials for the account that owns the endpoint VPC.
+region = "us-east-1" # same region as the Databricks workspace and UC metastore
+prefix = "ws2-lakebase"
+tags   = { project = "lakebase_feature_serving", environment = "prod" }
+
+# ---- Endpoint VPC ----
+create_endpoint_vpc   = true
+endpoint_vpc_cidr     = "10.250.0.0/24"
+endpoint_subnet_cidrs = ["10.250.0.0/26", "10.250.0.64/26"]
+availability_zones    = ["us-east-1a", "us-east-1b"]
+# Or reuse a shared-services VPC:
+# create_endpoint_vpc = false
+# existing_vpc_id     = "vpc-xxxxxxxx"
+# existing_subnet_ids = ["subnet-aaaa", "subnet-bbbb"]
+
+allowed_client_cidrs = ["10.10.0.0/16", "10.20.0.0/16"] # app VPCs, VPN, corporate
+
+# transit_gateway_id = "tgw-xxxxxxxx"
+# tgw_routed_cidrs   = ["10.10.0.0/16", "10.20.0.0/16"]
+
+# ---- Endpoints: region-specific service names from
+# https://docs.databricks.com/aws/en/resources/ip-domain-region#privatelink-vpc-endpoint-services ----
+frontend_endpoint_service_name       = "com.amazonaws.vpce.us-east-1.vpce-svc-xxxxxxxxxxxxxxxxx" # Workspace (including REST API)
+service_direct_endpoint_service_name = "com.amazonaws.vpce.us-east-1.vpce-svc-yyyyyyyyyyyyyyyyy" # Service Direct
+enable_service_direct    = true
+enable_lakebase_data_api = false
+
+# ---- DNS: false in phase A, true in phase B (after stack 02 registers the endpoints) ----
+create_dns_records               = false
+databricks_region_dns_label      = "nvirginia" # <label>.privatelink.cloud.databricks.com for your region
+dns_additional_vpc_ids           = []
+create_resolver_inbound_endpoint = false
+onprem_dns_cidrs                 = []
+
+# ---- KMS and compliance archive ----
+databricks_account_id       = "00000000-0000-0000-0000-000000000000" # used only in the KMS key policy condition
+create_managed_services_cmk = true
+create_compliance_archive   = true
+compliance_retention_days   = 730
+compliance_object_lock_mode = "GOVERNANCE"

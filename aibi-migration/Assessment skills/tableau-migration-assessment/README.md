@@ -8,7 +8,7 @@ migration agent), and estimates the automation uplift from applying
 
 It **does not convert anything** — no datasets, no widgets, no dashboards are created.
 
-**Current version**: 2.0.0 — see [CHANGELOG.md](CHANGELOG.md).
+**Current version**: 2.0.1 — see [CHANGELOG.md](CHANGELOG.md).
 
 > [!CAUTION]
 > Results are produced by an LLM-based agent under active development and are
@@ -17,6 +17,11 @@ It **does not convert anything** — no datasets, no widgets, no dashboards are 
 
 For installation, invocation, prerequisites (including GitHub access for the
 Automation Uplift), and troubleshooting, see the [main README](../README.md).
+
+> [!NOTE]
+> The skill reads uc-semantics-patterns live from GitHub at each run. If the
+> Automation Uplift section shows "Pattern repo unavailable", work through the
+> [GitHub connectivity checklist](../GITHUB_CONNECTIVITY.md).
 
 ## Supported file types
 

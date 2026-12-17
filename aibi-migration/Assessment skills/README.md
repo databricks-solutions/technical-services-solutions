@@ -38,6 +38,8 @@ workflow, and output details.
   [uc-semantics-patterns](https://github.com/databricks-solutions/uc-semantics-patterns)
   live at each run. Without it, the Uplift section shows "Pattern repo
   unavailable — uplift not computed" and the conversion cannot apply the recipes.
+  See the [GitHub connectivity checklist](GITHUB_CONNECTIVITY.md) for what to set up
+  and how to check each item.
 
 ## Disclaimer
 
@@ -145,7 +147,7 @@ ready-to-copy prompts.
 |---|---|
 | The skill is abandoned and the run falls back to a plain `/importBI` assessment | Prompt additionally: *"`@<skill-name>` wrap up the migration report"*. |
 | The skill isn't picked up, or old behavior persists after an edit | Start a new chat; if still stale, hard-refresh the browser tab. |
-| Uplift section says "Pattern repo unavailable" | Enable outbound access to github.com from the workspace and rerun the assessment, or skip the pattern-based conversion. |
+| Uplift section says "Pattern repo unavailable" | Work through the [GitHub connectivity checklist](GITHUB_CONNECTIVITY.md) and rerun the assessment, or skip the pattern-based conversion. |
 | Results are gone after saving | Results only exist in the current conversation — switch context and save *before* starting a new chat. |
 
 ## Skill definition

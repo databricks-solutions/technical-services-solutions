@@ -19,6 +19,11 @@ It **does not convert anything** — no datasets, no widgets, no dashboards are 
 For installation, invocation, prerequisites (including GitHub access for the
 Automation Uplift), and troubleshooting, see the [main README](../README.md).
 
+> [!NOTE]
+> The skill reads uc-semantics-patterns live from GitHub at each run. If the
+> Automation Uplift section shows "Pattern repo unavailable", work through the
+> [GitHub connectivity checklist](../GITHUB_CONNECTIVITY.md).
+
 ## Supported file types
 
 | Type | What it is | Profiled as |

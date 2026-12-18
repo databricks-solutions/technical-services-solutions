@@ -28,6 +28,11 @@
   kind: "Declarative Automation Bundle"
   path: "data-engineering/lakeflow-connect/sql-server-cdc"
 
+- slug: lakeflow-connect-sharepoint
+  name: "Lakeflow Connect SharePoint Ingestion"
+  kind: "Notebook"
+  path: "data-engineering/lakeflow-connect/sharepoint"
+
 - slug: sdp-evolution
   name: "SDP Evolution"
   kind: "Declarative Automation Bundle"

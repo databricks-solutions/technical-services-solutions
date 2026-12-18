@@ -8,7 +8,7 @@ migration agent), and estimates the automation uplift from applying
 
 It **does not convert anything** — no datasets, no widgets, no dashboards are created.
 
-**Current version**: 2.0.1 — see [CHANGELOG.md](CHANGELOG.md).
+**Current version**: 2.0.2 — see [CHANGELOG.md](CHANGELOG.md).
 
 > [!CAUTION]
 > Results are produced by an LLM-based agent under active development and are
@@ -135,16 +135,120 @@ drivers, a feature inventory with a grouped **Relationships** table and a separa
 (✅ Auto / ⚠️ Auto + workaround / 🔧 Manual) with layer rates, Automation Uplift with
 reference patterns, and a readiness summary. The **compact** form (6+ files, up to
 ~25 lines each) keeps a metrics line, the ⚠️/🔧 families, a combined Automation
-Summary & Uplift table, and the top root 🔧 blockers.
+Summary & Uplift table, and the top root 🔧 blockers. See the
+[example](Tableau%20Sample%20-%20Migration%20Assessment.md) and
+[How to read the report](#how-to-read-the-report).
 
 Individual 🔧 item names are **not** inlined in the main report — they appear only
 in the optional **🔧 Manual Adjustment Report**, organised by **root 🔧 calcs** (the
 calcs whose own formula blocks conversion), each with its data source, reason, and
 the calcs it blocks — no top-N cap. It uses the same format whether you ask for it
-in the first prompt or later.
+in the first prompt or later. See the
+[example](Tableau%20Sample%20-%20Manual%20Adjustment%20Report.md).
 
 The report is returned in chat (summary first, then the per-file sections). You can
 optionally ask to save the results in MD and HTML format in your user folder.
+
+## How to read the report
+
+The examples in this folder come from a two-file run on two sample workbooks
+(Partner Campaign Performance and Product Activation):
+[Migration Assessment](Tableau%20Sample%20-%20Migration%20Assessment.md)
+and [🔧 Manual Adjustment Report](Tableau%20Sample%20-%20Manual%20Adjustment%20Report.md).
+Because the run has more than one file, it opens with the Migration Summary Report,
+followed by a full Individual Report per file. The steps below go through it in the
+order a reviewer usually reads it.
+
+**Migration Summary Report**
+
+1. **Header and metrics table.** Check what was scanned and whether the patterns
+   repo was read (`Reference patterns: read live — 7 patterns checked`). If it says
+   "Pattern repo unavailable", the uplift isn't computed. See the
+   [GitHub connectivity checklist](../GITHUB_CONNECTIVITY.md). The metrics table
+   gives the size of the portfolio. *Root 🔧 calcs / blocked dependents* (`7 / 0`)
+   is the manual effort: seven calcs to rebuild, and none of them blocks another
+   calc.
+2. **Unique Data Sources and Complexity Distribution.** Shared data sources are
+   counted once in every portfolio total (none are shared in the example). The
+   distribution shows how many workbooks are Low / Medium / High, with a one-line
+   reason for the overall rating.
+3. **Per-Workbook Automation.** One row per file: complexity score, Auto % and
+   **Auto with review %** (baseline and with patterns), root 🔧 calcs and uplift.
+   Use it to spot the files that need the most work. In the example, Partner
+   Campaign Performance is 95.5% → 100.0%, while Product Activation stays at
+   66.7% (small n) with 6 root 🔧 calcs.
+4. **Portfolio Automation Summary.** The rate for all files, excluding outliers,
+   and the per-file median. When one large file holds most of the calcs (22 of 28
+   in the example), compare the calc-weighted rate (89.3%) with the median (81.1%)
+   to see how much that file shapes the result.
+5. **Automation Uplift with Reference Patterns and Outliers.** Which
+   uc-semantics-patterns recipes apply, in which files, and the portfolio rate
+   before and after patterns. Outlier rules only apply from 3 files up.
+6. **Cross-cutting Findings and Recommended Migration Sequence.** Recurring 🔧
+   families, data prerequisites across files (for example, a `Journey` column
+   missing from the UC tables, `.hyper` extracts to re-point), and the waves to
+   migrate in: quick wins first, redesign work last.
+
+**Individual Report** (one per file)
+
+1. **Header and metrics table.** Worksheets and dashboards, live vs extract data
+   sources, classified calcs by type, display & gating calcs, row-level calcs,
+   unused calcs, root 🔧 calcs with max calc depth, parameters, and user filters.
+2. **Prerequisites.** These come before conversion:
+   - **Connections & Parameters**: connections to re-point (for example, from the
+     original workspace's `main.sample_workbooks` to the target UC schema),
+     `.hyper` extracts, and whether each parameter resolves or has no consumer.
+   - **Source Tables**: whether each table is in UC with all referenced columns.
+     Look for *column missing* notes.
+   - **Data Source Transformations**: custom SQL, data-source filters and other
+     in-source logic, and how `/importBI` rebuilds it.
+   - **Non-Databricks Sources**: sources that must be loaded or federated first.
+3. **Executive Overview.** The complexity (Low / Medium / High, with its score and
+   breakdown) and the **Complexity Drivers** table, ranked by impact (🔴 high,
+   🟠 medium, 🟡 low). In the example, Product Activation's top drivers are an
+   EXCLUDE LOD used as a row header, a parameter-driven sheet swap, and a missing
+   column. Read this table first if you only have a minute.
+4. **Feature Inventory.** What the workbook contains: data sources, grouped
+   relationships, data modeling (calculation families and parameters), the
+   **Row-level Calculations, Groups, Bins & Sets** block, visualizations, and
+   interactivity & filters. Use it to check the counts against the source file.
+   It doesn't decide anything by itself.
+5. **Automation Classification.** ✅ / ⚠️ / 🔧 per feature, then the Automation
+   Summary with **Auto %** and **Auto with review %**, the headline rate (see
+   [How the numbers are counted](#how-the-numbers-are-counted)). The **layer
+   table** gives separate rates for the model, classified calcs, visuals, and
+   display & gating calcs. A high calc rate with a low visual rate (or the
+   reverse) shows where the manual work is.
+6. **Automation Uplift with Reference Patterns.** The 🔧 families that a
+   uc-semantics-patterns recipe can move to ⚠️, the recipe folder to use, and the
+   revised rates. In the example, the `INDEX()` Top-N filter in Partner Campaign
+   Performance maps to the `Ranking/` recipe (95.5% → 100.0%, +4.5pp, and the
+   complexity can drop from High (8) to Medium (7)). "No matching pattern" means
+   the baseline applies.
+7. **Readiness Summary.** The action list:
+   - **Primary blockers**: root 🔧 calcs by family.
+   - **Data prerequisites** and **semantic-model remediation**: do these before
+     you run `/importBI`.
+   - **Dashboard-gating calculations**: calcs that decide which sheet or zone is
+     shown (for example, a Cumulative / Distributive sheet swap). AI/BI has no
+     sheet swap, so these need a layout decision.
+   - **Visualization / interaction redesign**: the 🔧 visuals and interactions to
+     rebuild by hand.
+   - **Recommended next steps**, **Specific Risks** and **Validation Checks**: use
+     the last two to compare the converted dashboard with the original workbook.
+
+**🔧 Manual Adjustment Report.** It's grouped by calculation family. Each 🔧
+**root calc** (a calc whose own formula blocks conversion) has a row with its data
+source, workbook, the blocking construct, and the calcs it blocks (`Blocks`
+column), followed by redesign suggestions where they apply. Plan the manual effort
+by root: fixing the root also fixes its dependents. Gating calcs are listed here
+too, even though they're not in the headline rate. The closing per-workbook
+subtotals and *Consistency* line should match the 🔧 counts in the main report.
+If they don't, rerun the assessment.
+
+> [!TIP]
+> In bulk runs, read the Per-Workbook Automation table and Outliers first, then
+> open the Individual Reports of the files that stand out.
 
 ## How the numbers are counted
 

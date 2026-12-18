@@ -8,6 +8,18 @@ Entries are newest first.
 
 ---
 
+## 2.0.2 — 2026-12-18
+
+Documentation only; `SKILL.md` is unchanged.
+
+- **How to read the report** section added to the README, with two example
+  outputs (Migration Assessment and 🔧 Manual Adjustment Report) from a two-file
+  run on anonymized sample workbooks. The Output section links to them. *Why:*
+  new users didn't know which sections to read first or what the numbers mean,
+  and the Power BI skill already had this guide.
+
+---
+
 ## 2.0.1 — 2026-12-17
 
 Documentation only; `SKILL.md` is unchanged.

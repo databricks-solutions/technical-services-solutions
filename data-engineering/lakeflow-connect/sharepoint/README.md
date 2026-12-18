@@ -17,12 +17,12 @@ Notebook that creates [Lakeflow Connect SharePoint](https://docs.databricks.com/
 UNSUPPORTED_FILE_TYPE: The data type FILE is not supported
 ```
 
-The wizard ingests files with the `FILE` format by default. `FILE` is in **Beta** and only works when the FILE type preview is enabled in the workspace. You can fix this in either of two ways:
+The wizard ingests files with the `FILE` format by default. `FILE` is in **Beta** and only works when the FILE type preview is enabled for the workspace. You can fix this in either of two ways:
 
-- **Enable the preview.** A workspace admin enables the preview (**Settings → Previews**). After that, the UI wizard works for libraries with files.
-- **Use this notebook.** Cell 1 sets an explicit `format` (for example `CSV`, `EXCEL`, `JSON`, `XML`, `PARQUET`, or `BINARYFILE` for raw PDF/DOCX files). This works without the preview.
+- **Enable the preview.** Once the FILE type preview is enabled for the workspace, the UI wizard works for libraries with files. If you can't find the preview in the workspace, contact your Databricks account team. According to the docs, a pipeline that uses `format: "FILE"` also needs the `databricks.filespace-preview` table property set to a Unity Catalog volume path. See [Ingest files as the FILE type (Beta)](https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/sharepoint-pipeline).
+- **Use this notebook.** Cell 1 sets an explicit `format`, such as `CSV`, `EXCEL`, `JSON`, `XML`, `PARQUET`, `AVRO`, or `ORC`. Use `BINARYFILE` for raw PDF and DOCX files. This works without the preview.
 
-**Symptom 2: lists.** SharePoint list ingestion is in **Beta**, and the wizard doesn't create list pipelines. Cell 2 creates one with `entity_type: LIST` on the `PREVIEW` channel.
+**Symptom 2: lists.** SharePoint list ingestion is in **Beta**. The docs only show it in notebook and Declarative Automation Bundles examples, because the wizard only configures file ingestion. Cell 2 creates a list pipeline with `entity_type: LIST` on the `PREVIEW` channel.
 
 > Note that `entity_type: "FILE"` and `format: "FILE"` are different settings. `entity_type: "FILE"` tells the connector to ingest files rather than lists, and it is correct in Cell 1. `format: "FILE"` is the Beta data type that causes the error above.
 
@@ -34,6 +34,7 @@ The wizard ingests files with the `FILE` format by default. `FILE` is in **Beta*
   - `USE CONNECTION` (or `ALL PRIVILEGES`) on the connection.
   - `USE CATALOG` on the target catalog.
   - `USE SCHEMA` + `CREATE TABLE` on the destination schema, or `CREATE SCHEMA` on the catalog.
+- The pipeline schema and the destination schema (`bronze` by default) exist in the target catalog.
 
 ## Quick Start
 
@@ -48,10 +49,10 @@ The wizard ingests files with the `FILE` format by default. `FILE` is in **Beta*
    | `PIPELINE_SCHEMA`     | Schema where the pipeline (event log) lives                             |
    | `DEST_SCHEMA` / `DEST_TABLE` | Destination of the ingested data                                 |
    | `SHAREPOINT_URL`      | *(Cell 1)* URL of the library or folder                                 |
-   | `FILE_FORMAT`         | *(Cell 1)* `CSV`, `EXCEL`, `JSON`, `XML`, `PARQUET`, or `BINARYFILE`    |
+   | `FILE_FORMAT`         | *(Cell 1)* `CSV`, `EXCEL`, `JSON`, `XML`, `PARQUET`, `AVRO`, `ORC`, or `BINARYFILE` |
    | `SHAREPOINT_LIST_URL` | *(Cell 2)* URL of the list                                              |
 
-3. Run the cell. It prints the new `pipeline_id`.
+3. Run the cell. It prints the new `pipeline_id`. Each run creates a **new** pipeline, so don't re-run a cell to change settings. Edit the existing pipeline or delete it first.
 4. Open **Jobs & Pipelines**, select the pipeline, and click **Start** to run the first update. To refresh on a schedule, add a schedule to the pipeline or a job with a pipeline task.
 
 ### SharePoint URL Formats
@@ -91,6 +92,8 @@ Each cell sends one of these specs to the Pipelines API:
 ```
 
 Both specs use `"channel": "PREVIEW"`, as the SharePoint connector docs require.
+
+Cell 1 sets `schema_evolution_mode: "NONE"`. The connector default is `ADD_NEW_COLUMNS_WITH_TYPE_WIDENING`, and the other options are `ADD_NEW_COLUMNS`, `RESCUE`, and `FAIL_ON_NEW_COLUMNS`. Change it if the files' columns change over time. See the [connector reference](https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/sharepoint-reference).
 
 ## Extending
 

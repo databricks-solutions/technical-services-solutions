@@ -2,6 +2,8 @@ resources:
   jobs:
     test_job:
       name: sdp-evolution-tests-${bundle.target}
+      tags:
+        Project: sdp-evolution
       tasks:
         - task_key: unit_tests
           notebook_task:

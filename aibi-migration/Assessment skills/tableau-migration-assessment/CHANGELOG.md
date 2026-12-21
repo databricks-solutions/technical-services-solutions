@@ -8,6 +8,28 @@ Entries are newest first.
 
 ---
 
+## 2.0.2 — 2026-12-18
+
+Documentation only; `SKILL.md` is unchanged.
+
+- **How to read the report** section added to the README, with two example
+  outputs (Migration Assessment and 🔧 Manual Adjustment Report) from a two-file
+  run on anonymized sample workbooks. The Output section links to them. *Why:*
+  new users didn't know which sections to read first or what the numbers mean,
+  and the Power BI skill already had this guide.
+
+---
+
+## 2.0.1 — 2026-12-17
+
+Documentation only; `SKILL.md` is unchanged.
+
+- **GitHub connectivity checklist** linked from the README. *Why:* when the
+  patterns repo couldn't be read, the Uplift section showed "Pattern repo
+  unavailable" and users had no checklist of what to set up.
+
+---
+
 ## 2.0.0 — 2026-10-27
 
 - **Report modes by file count.** 1 file → one full Individual Report; 2–5 → summary

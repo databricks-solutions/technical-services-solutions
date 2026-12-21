@@ -4,6 +4,8 @@ resources:
   jobs:
     refresh_pipeline:
       name: trigger_ingestion_pipeline
+      tags:
+        Project: lakeflow-connect-sql-server-cdc
 
       trigger:
         # Run this job every day, exactly one day from the last run; see https://docs.databricks.com/api/workspace/jobs/create#trigger

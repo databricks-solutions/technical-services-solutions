@@ -1,6 +1,6 @@
 # Snowflake extract
 
-Exports Snowflake metadata for Lakebridge Analyzer using `SHOW` + `GET_DDL`.
+Exports Snowflake metadata for Lakebridge Analyzer/Genie Migrate using `SHOW` + `GET_DDL`.
 
 Do **not** run this in Databricks. Run it on a laptop or jump host that can reach the Snowflake account.
 

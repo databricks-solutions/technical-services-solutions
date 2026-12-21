@@ -9,7 +9,7 @@ feature as Auto / Auto + workaround / Manual (anchored to the
 
 It **does not convert anything** — no datasets, no widgets, no dashboards are created.
 
-**Current version**: 2.0.0 — see [CHANGELOG.md](CHANGELOG.md).
+**Current version**: 2.0.1 — see [CHANGELOG.md](CHANGELOG.md).
 
 > [!CAUTION]
 > Results are produced by an LLM-based agent under active development and are
@@ -18,6 +18,11 @@ It **does not convert anything** — no datasets, no widgets, no dashboards are 
 
 For installation, invocation, prerequisites (including GitHub access for the
 Automation Uplift), and troubleshooting, see the [main README](../README.md).
+
+> [!NOTE]
+> The skill reads uc-semantics-patterns live from GitHub at each run. If the
+> Automation Uplift section shows "Pattern repo unavailable", work through the
+> [GitHub connectivity checklist](../GITHUB_CONNECTIVITY.md).
 
 ## Supported file types
 
@@ -137,35 +142,82 @@ The report layout depends on how many files are assessed:
   portfolio rate.
 - **Cross-cutting Findings** and a **Recommended Migration Sequence**.
 
-**Individual Report** (one per file):
-
-- **Prerequisites** — M-query parameters, source tables, M-query transformations,
-  non-Databricks sources.
-- **Executive Overview** — complexity rating with its score and breakdown, and
-  complexity drivers ranked by impact.
-- **Feature Inventory** — data sources, grouped relationships, data modeling,
-  calculated columns & tables, visualizations, interactivity & filters.
-- **Automation Classification** — ✅ Auto / ⚠️ Auto + workaround / 🔧 Manual per
-  feature group, with an Automation Summary, root 🔧 count, and layer rates.
-- **Automation Uplift with Reference Patterns** — 🔧 items that a
-  uc-semantics-patterns recipe can reclassify, and the percentage-point uplift.
-- **Readiness Summary** — blockers, specific risks, and validation checks.
+**Individual Report** (one per file): Prerequisites, Executive Overview, Feature
+Inventory, Automation Classification, Automation Uplift with Reference Patterns,
+and Readiness Summary. See the
+[example](Regional%20Sales%20Sample%20-%20Migration%20Assessment.md) and
+[How to read the report](#how-to-read-the-report).
 
 The **compact** Individual Report (6+ files, up to ~25 lines each) keeps a
 metrics line, the ⚠️/🔧 groups, a combined Automation Summary & Uplift table, and
 the top root 🔧 blockers. Feature Inventory and prerequisite detail roll up into the
 Migration Summary Report; ask for the full report of any file afterwards.
 
-Individual measure names are **not** listed in the main report. They appear only
-in the optional **🔧 Manual Adjustment Report**, which is organised by **root 🔧
-measures** — the measures whose own DAX blocks conversion — grouped the same way
-as the Feature Classification table. Each root has its table, a short reason
-(e.g. `Matrix Display | TREATAS on literals + ISINSCOPE + FORMAT text`), and the
-measures it blocks. It ends with a consistency line checked against the main report's 🔧
-counts — with per-workbook subtotals in bulk runs. This is the default format —
-whether you ask for it in the first prompt or later — so the prompt doesn't need
-to describe it. In a bulk run you can ask for it for all files or for selected
-files.
+**🔧 Manual Adjustment Report** (optional): the only place where individual
+measure names are listed. See the
+[example](Regional%20Sales%20Sample%20-%20Manual%20Adjustment%20Report.md). The
+format is the same whether you ask for it in the first prompt or later, so the
+prompt doesn't need to describe it. In a bulk run you can ask for it for all files
+or for selected files.
+
+## How to read the report
+
+The examples in this folder come from a single-file run on a sample sales
+report:
+[Migration Assessment](Regional%20Sales%20Sample%20-%20Migration%20Assessment.md)
+and [🔧 Manual Adjustment Report](Regional%20Sales%20Sample%20-%20Manual%20Adjustment%20Report.md).
+The steps below go through the main report in the order a reviewer usually reads it.
+
+1. **Header and metrics table.** Check what was scanned and whether the
+   patterns repo was read (`Reference patterns: read live — 8 patterns checked`).
+   If it says "Pattern repo unavailable", the uplift isn't computed. See the
+   [GitHub connectivity checklist](../GITHUB_CONNECTIVITY.md). The metrics table
+   gives the size of the report. *Root 🔧 measures / blocked dependents* (`1 / 6`)
+   is the most useful row: one manual fix unblocks six other measures.
+2. **Prerequisites.** These are blockers that come before conversion: M-query
+   parameters, source tables, M-query transformations, and non-Databricks
+   sources. Look for sources marked *Not in UC* (the data has to be loaded or
+   federated first), and for ⚠️ notes about source logic that behaves
+   differently after migration (for example, dates generated from `UtcNow()`).
+3. **Executive Overview.** The overall complexity (Low / Medium / High, with its
+   score and breakdown) and the **Complexity Drivers** table. Drivers are ranked
+   by impact (🔴 high, 🟠 medium, 🟡 low). Read this table first if you only have
+   a minute.
+4. **Feature Inventory.** What the report contains: data sources, grouped
+   relationships, data modeling, calculated columns & tables, visualizations,
+   interactivity & filters. Use it to check the counts against the source file.
+   It doesn't decide anything by itself.
+5. **Automation Classification.** ✅ / ⚠️ / 🔧 per feature group, then the
+   Automation Summary with **Auto %** and **Auto with review %**, the headline
+   rate (see [How the numbers are counted](#how-the-numbers-are-counted)). The
+   **layer table** gives separate rates for the model, measures, visuals and
+   display measures. A high measure rate with a low visual rate (or the
+   reverse) shows where the manual work is.
+6. **Automation Uplift with Reference Patterns.** The 🔧 items that a
+   uc-semantics-patterns recipe can move to ⚠️, the recipe folder to use, and
+   the revised rates (in the example, 92.9% → 100.0%, +7.1pp). *Checked, no
+   reclassification* lists the patterns that were checked and didn't apply.
+   *To verify* lists assumptions to test during conversion.
+7. **Readiness Summary.** The action list:
+   - **Data prerequisites** and **pre-conversion remediation**: do these before
+     you run `/importBI`.
+   - **Post-conversion manual work**: the 🔧 visuals and interactions to rebuild
+     by hand.
+   - **Specific risks** and **validation checks**: use these to compare the
+     converted dashboard with the original report.
+
+**🔧 Manual Adjustment Report.** It's grouped by feature group, in the same
+order as the Feature Classification table. Each 🔧 **root measure** (a measure
+whose own DAX blocks conversion) has a row with the blocking construct and the
+measures it blocks (`Blocks` column), followed by rebuild guidance. Plan the
+manual effort by root: fixing the root also fixes its dependents. The closing
+*Consistency* line (with per-workbook subtotals in bulk runs) should match the
+🔧 counts in the main report. If it doesn't, rerun the assessment.
+
+> [!TIP]
+> Bulk runs (2+ files) open with the Migration Summary Report. Read its
+> Per-Workbook Automation table and Outliers first, then open the Individual
+> Reports of the files that stand out.
 
 ## How the numbers are counted
 

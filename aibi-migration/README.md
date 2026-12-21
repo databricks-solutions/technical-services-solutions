@@ -12,3 +12,8 @@ Solutions and accelerators for migrating business intelligence and analytics wor
   estate defines many ways (Net Revenue, Active Customers…) into governed Unity Catalog Domains,
   Metric Views, Pages and Wikis. Read-only assessment first, human approval, then idempotent
   implementation.
+- **[Assessment skills](./Assessment%20skills/)** — Genie Code skills that profile Power BI
+  (`.pbit` / `.tmdl`) and Tableau (`.twb` / `.twbx` / `.tds` / `.tdsx`) files and produce a
+  read-only Migration Assessment Report: what `/importBI` can convert automatically, what needs a
+  workaround or manual work, and the extra automation available from
+  [uc-semantics-patterns](https://github.com/databricks-solutions/uc-semantics-patterns).

@@ -1,0 +1,11 @@
+.env
+.venv/
+venv/
+__pycache__/
+*.pyc
+sf_export/
+out/
+snowflake_input/
+snowflake_input_*/
+bq_export/
+pairs.txt

@@ -12,13 +12,13 @@ output "workspace_id" {
 }
 
 output "vpc_name" {
-  value       = google_compute_network.databricks_vpc.name
-  description = "Name of the created VPC network."
+  value       = local.vpc_name
+  description = "Name of the VPC network used by the workspace."
 }
 
 output "node_subnet_name" {
-  value       = google_compute_subnetwork.node_subnet.name
-  description = "Name of the created Databricks node subnet."
+  value       = local.node_subnet_name
+  description = "Name of the Databricks node subnet."
 }
 
 output "psc_subnet_name" {
@@ -46,7 +46,7 @@ output "relay_endpoint_ip" {
   description = "Internal IP of the backend SCC relay PSC endpoint."
 }
 
-output "metastore_assignment" {
-  value       = var.metastore_id != "" ? databricks_metastore_assignment.this[0].metastore_id : "If this is your first workspace in the region, Databricks will have auto-created a metastore. If you have 'Automatically assign new workspaces to this metastore' enabled, metastore will be auto-assigned. Else you will have a workspace with no metastore assigned"
-  description = "The metastore ID assigned to the workspace (only when metastore_id is provided)."
+output "metastore_id" {
+  value       = var.metastore_id == "" ? databricks_metastore.this[0].id : var.metastore_id
+  description = "Unity Catalog metastore ID assigned to the workspace."
 }

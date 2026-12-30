@@ -1,7 +1,7 @@
 # =============================================================================
 # providers.tf - Azure and Databricks provider configuration
 # =============================================================================
-# Azure RM: subscription via var.az_subscription; auth via Azure CLI or ARM_* env.
+# Azure RM: subscription via var.azure_subscription_id; auth via Azure CLI or ARM_* env.
 # Databricks account: for NCC (serverless private endpoints); requires account_id
 # and Azure auth (same tenant). See variables for databricks_account_id.
 # =============================================================================
@@ -15,7 +15,7 @@
 
 provider "azurerm" {
   features {}
-  subscription_id = var.az_subscription
+  subscription_id = var.azure_subscription_id
 }
 
 provider "azapi" {
@@ -30,4 +30,12 @@ provider "databricks" {
   azure_tenant_id = data.azurerm_client_config.current.tenant_id
   # NCC private-endpoint rule creation can sit on the account API longer than the default (~65s idle).
   http_timeout_seconds = 300
+}
+
+# Workspace-level provider for Unity Catalog objects (storage credential, external location, catalog)
+# and the optional cluster. The workspace is reachable over the public network (no front-end Private Link).
+provider "databricks" {
+  alias           = "workspace"
+  host            = "https://${azurerm_databricks_workspace.dp_workspace.workspace_url}"
+  azure_tenant_id = data.azurerm_client_config.current.tenant_id
 }
